@@ -1,0 +1,265 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file:; style-src 'self' file: 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>WoWS 复合胜率曲线实验室 · v2</title>
+  <link rel="stylesheet" href="styles.css">
+  <script defer src="data.js"></script>
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <a class="skip" href="#analysis">跳到分析结果</a>
+  <header class="appbar">
+    <div class="shell bar-inner">
+      <div class="brand">
+        <svg aria-hidden="true" viewBox="0 0 40 40" width="38" height="38">
+          <rect x="1" y="1" width="38" height="38" rx="7" fill="#153453"/>
+          <path d="M8 29H32M8 23C14 23 18 14 24 14S30 17 32 18" fill="none" stroke="#f7fbff" stroke-width="2.5"/>
+          <path d="M9 14H15M27 24H32" stroke="#e4b468" stroke-width="2.5"/>
+          <circle cx="23" cy="14" r="3.2" fill="#e4b468"/>
+        </svg>
+        <h1><strong>WoWS</strong> 复合胜率曲线实验室</h1><span class="edition">v2</span>
+      </div>
+      <nav id="regionTabs" class="regions" aria-label="数据区服"></nav>
+      <button id="openSettings" class="settings-button" aria-haspopup="dialog" aria-controls="settings">
+        <svg aria-hidden="true" viewBox="0 0 20 20" width="18" height="18" stroke="currentColor" stroke-width="1.7" fill="none">
+          <path d="M2 6h4m5 0h7M2 14h8m5 0h3"/><circle cx="8.5" cy="6" r="2.3"/><circle cx="12.5" cy="14" r="2.3"/>
+        </svg>
+        <span>模型与口径设置</span>
+      </button>
+    </div>
+  </header>
+
+  <main class="shell page">
+    <noscript>请启用浏览器的 JavaScript 以运行本地计算。</noscript>
+    <div id="loadError" class="warning-box" role="alert" hidden></div>
+    <div id="previewNote" class="warning-box" role="status" hidden></div>
+    <section class="tasks" aria-label="分析任务">
+      <div class="task-head">
+        <div class="tabs" id="taskTabs" role="tablist" aria-label="分析任务">
+          <button id="taskSingle" role="tab" aria-controls="taskPanel" data-value="single">查单船</button>
+          <button id="taskCompare" role="tab" aria-controls="taskPanel" data-value="compare">对比两艘</button>
+          <button id="taskPersonal" role="tab" aria-controls="taskPanel" data-value="personal">填我的战绩</button>
+        </div>
+        <span id="modelSummary" class="small"></span>
+      </div>
+      <div id="taskPanel" role="tabpanel">
+        <div class="input-strip" id="inputStrip">
+          <div class="pickers">
+            <div id="comboA" class="combo"></div>
+            <button id="swap" class="swap" title="交换参照船和对照船" hidden>⇄ 交换</button>
+            <div id="comboB" class="combo" hidden></div>
+          </div>
+          <div class="wr-group">
+            <div class="label-row">
+              <label for="wrInput">账号胜率 W</label>
+              <small id="wrRange"></small>
+            </div>
+            <div class="wr-entry">
+              <div class="number-box">
+                <input type="text" id="wrInput" inputmode="decimal" autocomplete="off" role="spinbutton"
+                       step="0.1" aria-describedby="wrError wrRange" aria-label="账号胜率百分比">
+                <span aria-hidden="true">%</span>
+              </div>
+              <input type="range" id="wrSlider" aria-label="滑动调整账号胜率">
+              <div id="quickW" class="quick" aria-label="胜率快捷档位"></div>
+            </div>
+            <small id="wrError" class="error" role="alert" hidden></small>
+          </div>
+        </div>
+        <div id="personalForm" class="personal-form" hidden>
+          <div>
+            <div id="entryMode" class="seg" role="group" aria-label="填写方式">
+              <button data-value="rate">胜率 + 场次</button>
+              <button data-value="wins">胜场 + 场次</button>
+            </div>
+            <small id="recordHint"></small>
+          </div>
+          <div class="personal-input">
+            <label for="myResult" id="resultLabel">本船胜率</label>
+            <input type="text" inputmode="decimal" id="myResult" autocomplete="off" aria-describedby="resultError">
+            <small id="resultError" class="error" role="alert" hidden></small>
+          </div>
+          <div class="personal-input">
+            <label for="myGames">本船场次</label>
+            <input type="text" inputmode="numeric" id="myGames" autocomplete="off" placeholder="输入总场次" aria-describedby="gamesError">
+            <small id="gamesError" class="error" role="alert" hidden></small>
+          </div>
+          <div class="inline-actions">
+            <button class="outline" id="fillExample">仅填本船示例</button>
+            <button class="outline" id="undoExample" hidden>撤销示例</button>
+            <button class="text-button" id="clearRecord">清空本船</button>
+          </div>
+          <div id="recordPreview" class="small" role="status"></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="paper summary" id="analysis" aria-label="参照船摘要" tabindex="-1">
+      <div id="kpiStrip" class="kpi-strip"></div>
+      <div id="kpiDetails" class="kpi-details" role="status" aria-atomic="true"></div>
+      <div id="comparison" class="comparison" hidden></div>
+    </section>
+
+    <section class="paper market" aria-labelledby="strengthTitle">
+      <div class="block-head market-head">
+        <div>
+          <h2 id="strengthTitle">动态等强度线 <span class="math">α × β</span></h2>
+          <p class="note" id="strengthNote"></p>
+        </div>
+        <div id="scope" class="seg" role="group" aria-label="船池范围">
+          <button data-value="peer">同级同舰种</button>
+          <button data-value="tier">同级全部</button>
+          <button data-value="custom">自定义筛选</button>
+        </div>
+      </div>
+      <div id="filterZone" class="filters" hidden></div>
+      <div class="market-grid">
+        <div class="plot-side">
+          <div class="plot-tools">
+            <div id="coord" class="seg compact" role="group" aria-label="散点坐标">
+              <button data-value="abs">绝对坐标</button>
+              <button data-value="rel">剥离环境</button>
+            </div>
+            <span id="axisChip" class="badge" hidden></span>
+            <div id="zoom" class="seg compact" role="group" aria-label="缩放">
+              <button data-value="1">1×</button><button data-value="1.5">1.5×</button><button data-value="2">2×</button>
+            </div>
+          </div>
+          <div id="scatterLegend" class="legend"></div>
+          <div class="plot-scroll" tabindex="0" role="region" aria-label="等强度散点图，可横向滚动">
+            <svg class="chart" id="scatter" role="group" aria-label="舰船等强度线和优势区"></svg>
+          </div>
+          <p id="scatterFoot" class="note chart-foot"></p>
+        </div>
+        <aside class="rank" aria-labelledby="rankTitle">
+          <div class="rank-head"><h3 id="rankTitle">达标船排名</h3><span class="small" id="rankCount"></span></div>
+          <p class="note" id="rankRule"></p>
+          <div class="rank-grid rank-label"><span>名次</span><span>舰船</span><span>预期胜率</span><span>较 A / pp</span></div>
+          <div id="ranking" class="ranking" tabindex="0" aria-label="按预期胜率从高到低排列"></div>
+          <div class="rank-bottom" id="rankFooter"></div>
+        </aside>
+      </div>
+    </section>
+
+    <div class="diagnostics">
+      <section class="paper block curve-panel" aria-labelledby="curveTitle">
+        <div class="block-head">
+          <div><h2 id="curveTitle">复合理论胜率曲线</h2><p class="note" id="curveNote"></p></div>
+          <div id="yMode" class="seg" role="group" aria-label="曲线纵轴">
+            <button data-value="wr">绝对胜率</button><button data-value="excess">超额胜率</button>
+          </div>
+        </div>
+        <div class="legend" id="curveLegend"></div>
+        <div class="plot-scroll" tabindex="0" role="region" aria-label="胜率曲线，可横向滚动">
+          <svg class="chart" id="curve" role="img" aria-label="账号胜率与模型预期的关系"></svg>
+        </div>
+        <div id="layers" class="layers" role="group" aria-label="扩展参考层"></div>
+        <p class="note" id="curveFoot"></p>
+      </section>
+      <section class="paper block attribution" aria-labelledby="partsTitle">
+        <h2 id="partsTitle">四因子拆解</h2>
+        <p class="note" id="partsNote"></p>
+        <div id="waterfall"></div>
+        <p class="note" id="envNote"></p>
+      </section>
+    </div>
+
+    <section id="personalBox" class="paper block personal-box" aria-label="个人实测与模型残差" hidden></section>
+
+    <section class="paper block" aria-labelledby="factorsTitle">
+      <div class="block-head">
+        <div><h2 id="factorsTitle">七项战斗表现</h2><p class="note" id="factorNote"></p></div>
+        <div id="band" class="seg" role="group" aria-label="战斗表现分档">
+          <button data-value="low">低组 L</button><button data-value="mid">中组 M</button><button data-value="high">高组 H</button>
+        </div>
+      </div>
+      <div class="table-scroll" tabindex="0" role="region" aria-label="同档按船与舰种对照"><table id="factors"></table></div>
+      <p class="note" id="factorFoot"></p>
+    </section>
+
+    <div class="paper appendices">
+      <details id="history">
+        <summary>跨版本三档表现对照 <span id="eraCaption"></span></summary>
+        <div class="detail-body">
+          <div class="block-head">
+            <div id="eraTier" class="seg" role="group" aria-label="对照等级"></div>
+            <div id="eraRegion" class="seg" role="group" aria-label="近期对照区服"></div>
+          </div>
+          <p class="note" id="eraNote"></p>
+          <div class="table-scroll" tabindex="0" role="region" aria-label="跨版本对照"><table id="era"></table></div>
+        </div>
+      </details>
+      <details id="method">
+        <summary>数据来源与方法 <span>样本覆盖、分档质心、模型假设与限制</span></summary>
+        <div class="detail-body">
+          <div id="methodIntro"></div>
+          <div class="table-scroll" tabindex="0" role="region" aria-label="样本对账"><table id="coverage"></table></div>
+          <div id="methodCurrent"></div>
+          <div class="table-scroll" tabindex="0" role="region" aria-label="当前参照船分档明细"><table id="audit"></table></div>
+          <div id="methodModel"></div>
+        </div>
+      </details>
+    </div>
+    <footer id="footer"></footer>
+  </main>
+
+  <dialog id="settings" aria-labelledby="settingsTitle">
+    <div class="drawer-top">
+      <h2 id="settingsTitle">模型与口径设置</h2>
+      <button class="icon-button" id="closeSettings" aria-label="关闭设置" autofocus>×</button>
+    </div>
+    <div class="drawer-body">
+      <fieldset>
+        <legend>曲线形态</legend>
+        <label class="choice"><input type="radio" name="shape" value="composite" id="shapeComposite">
+          <span><strong id="compositeLabel">复合曲线（推荐）</strong><small id="compositeHint"></small></span>
+        </label>
+        <label class="choice"><input type="radio" name="shape" value="linear" id="shapeLinear">
+          <span><strong>纯线性三档</strong><small>仅用近期 ShipTool 三档拟合直线，曲率权重为零。</small></span>
+        </label>
+        <details class="fine-tune">
+          <summary>微调曲率权重 λ <output id="lambdaValue" for="lambda"></output></summary>
+          <input type="range" id="lambda" min="0" max="1" step="0.01" aria-label="曲率权重">
+          <small>从 0 到 1 逐步加入历史曲率，三档线性系数保持不变。</small>
+        </details>
+      </fieldset>
+      <fieldset>
+        <legend>小样本平滑</legend>
+        <label class="choice"><input type="checkbox" id="eb" role="switch">
+          <span><strong>使用同级同舰种留一先验</strong><small id="ebHint"></small></span>
+        </label>
+      </fieldset>
+      <fieldset>
+        <legend>质心口径</legend>
+        <label class="choice"><input type="radio" name="centroid" value="tilted" id="tilted">
+          <span><strong id="tiltedLabel"></strong><small id="tiltedHint"></small></span>
+        </label>
+        <label class="choice"><input type="radio" name="centroid" value="nga10k" id="nga10k">
+          <span><strong id="ngaLabel"></strong><small id="ngaHint"></small></span>
+        </label>
+        <label class="choice"><input type="radio" name="centroid" value="eu12" id="eu12">
+          <span><strong id="euLabel"></strong><small id="euHint"></small></span>
+        </label>
+      </fieldset>
+      <div class="drawer-readout" id="settingReadout"></div>
+    </div>
+    <div class="drawer-foot">
+      <button class="text-button" id="resetModel">恢复模型默认值</button>
+      <button class="primary" id="finishSettings">完成</button>
+    </div>
+  </dialog>
+  <div id="tooltip" class="tooltip" role="tooltip" hidden></div>
+  <div id="pointMenu" class="point-menu" role="group" aria-label="选择散点舰船" hidden>
+    <strong id="pointName"></strong>
+    <div>
+      <button id="pointA" class="primary">设为 A</button>
+      <button id="pointB" class="outline">设为 B</button>
+      <button id="closePoint" class="icon-button" aria-label="取消选择">×</button>
+    </div>
+  </div>
+</body>
+</html>
