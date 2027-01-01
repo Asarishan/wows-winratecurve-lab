@@ -95,7 +95,17 @@ body.is-loading .regions,
 body.is-loading .page > section,
 body.is-loading .page > .diagnostics,
 body.is-loading .page > .appendices,
-body.is-loading .page > footer { display: none; }
+body.is-loading .page > footer {
+  visibility: hidden;
+  max-height: 0;
+  overflow: hidden;
+  margin-block: 0;
+  padding-top: 0;
+  padding-bottom: 0;
+  border-top: 0;
+  border-bottom: 0;
+  pointer-events: none;
+}
 .badge, .edition {
   display: inline-flex;
   align-items: center;
@@ -310,7 +320,7 @@ body.is-loading .page > footer { display: none; }
 .symbol.dotted { border-top-style: dotted; }
 .symbol.diamond { transform: rotate(45deg); border-radius: 1px; }
 .plot-scroll, .table-scroll { overflow: auto; max-width: 100%; overscroll-behavior-inline: contain; scrollbar-color: #bdc9d6 transparent; }
-.chart { display: block; min-width: 650px; user-select: none; font-size: 12px; color: var(--muted); touch-action: pan-x pan-y; }
+.chart { display: block; min-width: 650px; user-select: none; font-size: 12px; color: var(--muted); touch-action: manipulation; }
 .chart text { pointer-events: none; }
 .chart .tick { font: 12px var(--number); fill: #546779; }
 .chart .axis { font-size: 12px; fill: #405671; font-weight: 560; }
@@ -416,7 +426,8 @@ dialog {
   margin: 0 0 0 auto; color: var(--ink); background: #fff; border: none; padding: 0;
   box-shadow: -10px 0 40px #0c263b21;
 }
-dialog[open] { display: flex; flex-direction: column; }
+dialog:not([open]) { display: none; }
+dialog[open] { display: flex; flex-direction: column; position: fixed; top: 0; right: 0; bottom: 0; z-index: 60; }
 dialog::backdrop { background: #10274050; }
 .drawer-top, .drawer-foot { display: flex; align-items: center; justify-content: space-between; padding: 15px 22px; }
 .drawer-top { border-bottom: 1px solid var(--rule); }
@@ -513,7 +524,7 @@ legend { font-size: 15px; font-weight: 700; padding: 0; }
   #modelSummary { font-size: 12px; }
   .page { padding-top: 1px; gap: 13px; }
   .pickers { align-items: flex-end; }
-  .number-box input, .combo-field input, .personal-input input { font-size: 16px; }
+  .number-box input, .combo-field input, .personal-input input, .custom-centroids input { font-size: 16px; }
   .metric b { font-size: 20px; }
   .metric.feature b { font-size: 30px; }
   .chart { min-width: 620px; }

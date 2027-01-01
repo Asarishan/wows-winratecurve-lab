@@ -6,7 +6,7 @@ import math
 import re
 from collections import Counter
 from copy import deepcopy
-from decimal import Decimal, InvalidOperation, getcontext
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP, getcontext
 from itertools import product
 from pathlib import Path
 
@@ -25,7 +25,8 @@ LIMITS = dict(low=47.5, high=55.0, metricMin=10, rankMin=500, priorN=300, lowSlo
 BANDS = ("low", "mid", "high")
 FACTORS = dict(frags="frags", **{"def": "def"}, dmg="damage", pot="pot",
                surv="surv", spot="spot", cap="cap")
-F7_DECIMALS = dict(frags=4, **{"def": 3}, dmg=1, pot=0, surv=3, spot=1, cap=3)
+F7_DECIMALS = dict(frags=4, **{"def": 3}, dmg=1, pot=1, surv=3, spot=1, cap=3)
+F7_QUANT = {k: Decimal("1e-" + str(d)) for k, d in F7_DECIMALS.items()}
 METRICS = (*FACTORS.values(), "wins")
 FIELDS = ("players", "games", "xp", *METRICS)
 BD_WINDOW = "12.3–12.8"
@@ -377,9 +378,8 @@ def compact(brackets):
         else:
             item = {}
             for k, field in FACTORS.items():
-                val = float(Decimal(row[field]) * (100 if k == "surv" else 1) / n)
-                d = F7_DECIMALS[k]
-                item[k] = int(round(val)) if d == 0 else round(val, d)
+                val = Decimal(row[field]) * (100 if k == "surv" else 1) / n
+                item[k] = float(val.quantize(F7_QUANT[k], rounding=ROUND_HALF_UP))
             f7[key] = item
     return dict(g=games, w=wins, f7=f7)
 

@@ -11,9 +11,10 @@
   <title>WoWS 胜率曲线实验室 · wows-winratecurve-lab</title>
   <link rel="icon" href="icon.svg" type="image/svg+xml">
   <link rel="manifest" href="manifest.webmanifest">
-  <link rel="stylesheet" href="styles.css">
-  <script defer src="data.js"></script>
-  <script defer src="app.js"></script>
+  <link rel="stylesheet" href="styles.css?v=2.2">
+  <script defer src="boot-guard.js?v=2.2"></script>
+  <script defer src="data.js?v=2.2"></script>
+  <script defer src="app.js?v=2.2"></script>
 </head>
 <body class="is-loading">
   <a class="skip" href="#analysis">跳到分析结果</a>
@@ -39,12 +40,12 @@
   </header>
 
   <main class="shell page">
-    <noscript>请启用浏览器的 JavaScript 以运行本地计算。</noscript>
+    <noscript><style>#loadingBanner{display:none!important}</style>请启用浏览器的 JavaScript 以运行本地计算。</noscript>
     <div id="loadingBanner" class="loading-box" role="status" aria-live="polite">
       <span class="spinner" aria-hidden="true"></span>
       <div>
         <strong>正在加载三服全量数据…</strong>
-        <small>首次打开约需下载 430 KB 数据包（之后自动离线缓存秒开）。若长时间停留在此，可点右上角「在浏览器中打开」或刷新重试。</small>
+        <small>首次打开约需下载 430 KB 压缩数据包（支持 PWA 的系统浏览器会自动离线缓存）。若长时间停留在此，可点宿主 App 右上角菜单选择「在浏览器打开」或刷新重试。</small>
       </div>
     </div>
     <div id="loadError" class="warning-box" role="alert" hidden></div>
@@ -147,7 +148,7 @@
             </div>
           </div>
           <div id="scatterLegend" class="legend"></div>
-          <div class="plot-scroll" tabindex="0" role="region" aria-label="等强度散点图，可横向滚动">
+          <div class="plot-scroll" tabindex="0" role="region" aria-label="等强度散点图">
             <svg class="chart" id="scatter" role="group" aria-label="舰船等强度线和优势区"></svg>
           </div>
           <p id="scatterFoot" class="note chart-foot"></p>
@@ -171,7 +172,7 @@
           </div>
         </div>
         <div class="legend" id="curveLegend"></div>
-        <div class="plot-scroll" tabindex="0" role="region" aria-label="胜率曲线，可横向滚动">
+        <div class="plot-scroll" tabindex="0" role="region" aria-label="胜率曲线">
           <svg class="chart" id="curve" role="img" aria-label="账号胜率与模型预期的关系"></svg>
         </div>
         <div id="layers" class="layers" role="group" aria-label="扩展参考层"></div>

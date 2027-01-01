@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 
 const root = new URL('./', import.meta.url);
 const read = name => readFileSync(new URL(name, root), 'utf8');
-const { createEngine, initialState, searchIndex, searchShips, fmtSign, mount } =
+const { createEngine, initialState, searchIndex, searchShips, fmtSign, mount, roundRatioHalfUp, validateBundle } =
   createRequire(import.meta.url)('./app.js');
 const metaFile = read('data.js').trim();
 assert.match(metaFile, /^window\.WOWS_DATA\s*=\s*\{/);
@@ -91,8 +91,8 @@ assert d["regions"]["all"]["ships"]["101043"]["f7"]["high"] is None
 assert d["regions"]["all"]["ships"]["101043"]["f7"]["mid"] is not None
 assert d["regions"]["all"]["ships"]["101042"]["f7"]["low"] is None
 record=d["regions"]["asia"]["ships"]["101040"]
-assert math.isclose(record["f7"]["low"]["dmg"], round(3 * 17500.75 / record["g"][0], 1), abs_tol=1e-12)
-assert record["f7"]["low"]["pot"] == int(round(6000000 / record["g"][0]))
+assert math.isclose(record["f7"]["low"]["dmg"], float((b.Decimal("52502.25") / record["g"][0]).quantize(b.Decimal("0.1"), rounding=b.ROUND_HALF_UP)), abs_tol=1e-12)
+assert math.isclose(record["f7"]["low"]["pot"], float((b.Decimal("6000000") / record["g"][0]).quantize(b.Decimal("0.1"), rounding=b.ROUND_HALF_UP)), abs_tol=1e-12)
 assert d["meta"]["coverage"]["all"]["excluded_games"]>0
 assert np.allclose(b.difference2(x) @ (x*x), 2, atol=1e-10)
 assert np.allclose(b.difference2(x) @ x, 0, atol=1e-10)
@@ -932,7 +932,55 @@ function verifyUI(data) {
     const w = Number($(id).attrs.width);
     assert.ok(w >= 280 && w <= 307, `mobile ${id} width ${w} should fit 307px viewport`);
   }
-  assert.ok($('scatter').querySelector('.dot-hit'), 'mobile scatter should include touch hit targets');
+  const scatterChildren = $('scatter').children;
+  const lastHitIdx = scatterChildren.map(n => n.className === 'dot-hit').lastIndexOf(true);
+  const firstDotIdx = scatterChildren.findIndex(n => n.className === 'dot');
+  assert.ok(lastHitIdx >= 0 && firstDotIdx > lastHitIdx, 'all .dot-hit circles must render beneath .dot circles');
+  for (const zoom of ['1.5', '2', '1']) { choose('zoom', zoom); noBadNumbers(); }
+  const curveArea = $('curve').querySelector('[data-curve-area="1"]');
+  assert.ok(curveArea, 'curve area should exist');
+  curveArea.emit('pointerdown', { clientX: 160, clientY: 160, pointerType: 'touch' });
+  assert.ok(visible('tooltip'), 'touch pointerdown on curve should open tooltip');
+  curveArea.emit('pointerleave', { pointerType: 'touch' });
+  assert.ok(visible('tooltip'), 'touch pointerleave should keep tooltip visible until tap outside');
+  curveArea.emit('pointerleave', { pointerType: 'mouse' });
+  assert.ok(!visible('tooltip'), 'mouse pointerleave should hide tooltip');
+  // Exact half-up boundary parity check (2569 / 8000 * 100 = 32.1125 -> 32.113)
+  assert.equal(roundRatioHalfUp(2569, 8000, 3, 100), 32.113);
+  assert.throws(() => validateBundle({ ...data, meta: { ...data.meta, tiers: undefined } }));
+  assert.throws(() => validateBundle({ ...data, meta: { ...data.meta, support: [null, 67.7] } }));
+  // Verify mount() cleans up every registered listener if initialization throws mid-way
+  const failDoc = makeDocument(read('index.html'));
+  failDoc.doc.constructor.prototype.removeEventListener = function (type, fn) {
+    if (this.listeners[type]) this.listeners[type] = this.listeners[type].filter(f => f !== fn);
+  };
+  const failFrames = [];
+  Object.assign(globalThis, {
+    document: failDoc.doc, window: failDoc.win, getComputedStyle: () => ({ minWidth: '0px' }),
+    requestAnimationFrame: fn => failFrames.push(fn), cancelAnimationFrame: () => failFrames.splice(0)
+  });
+  const broken = { ...data, meta: { ...data.meta, support: [null, 67.7] } };
+  assert.throws(() => mount(broken));
+  assert.equal((failDoc.doc.getElementById('exportDataBtn').listeners.click || []).length, 0);
+  assert.equal((failDoc.doc.getElementById('ranking').listeners.click || []).length, 0);
+  assert.equal((failDoc.doc.getElementById('comboA').listeners.keydown || []).length, 0);
+  assert.equal((failDoc.doc.getElementById('comboB').listeners.keydown || []).length, 0);
+  // Cold-start mobile viewport check without resize (layout preserved while loading)
+  const cold = makeDocument(read('index.html'));
+  cold.doc.documentElement.clientWidth = 360;
+  cold.doc.getElementById('scatter').parentElement.clientWidth = 307;
+  cold.doc.getElementById('curve').parentElement.clientWidth = 307;
+  const coldFrames = [];
+  Object.assign(globalThis, {
+    document: cold.doc, window: cold.win, getComputedStyle: () => ({ minWidth: '0px' }),
+    requestAnimationFrame: fn => coldFrames.push(fn)
+  });
+  let coldBooted = false;
+  mount(data, { onFirstRender: () => { coldBooted = true; } });
+  coldFrames.splice(0).forEach(fn => fn());
+  assert.equal(coldBooted, true);
+  assert.equal(Number(cold.doc.getElementById('scatter').attrs.width), 307);
+  assert.ok(cold.doc.getElementById('scatter').querySelector('.dot-hit'));
   noBadNumbers();
   for (const k of ['document', 'window', 'requestAnimationFrame', 'getComputedStyle']) delete globalThis[k];
   console.log('  PASS UI  页面事件、聚合重绘、切船、输入、切服、图表、提示框与缺档状态（内存 DOM）');

@@ -14,7 +14,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install NumPy for builder verification
+        run: python -m pip install --quiet numpy
       - name: Check JS syntax
-        run: node --check app.js && node --check verify_v2.mjs
-      - name: Run production bundle & UI regression suite
-        run: node verify_v2.mjs --node-only
+        run: node --check boot-guard.js && node --check app.js && node --check sw.js && node --check verify_v2.mjs
+      - name: Run full builder, production bundle & UI regression suite
+        run: node verify_v2.mjs
+      - name: Verify standalone offline packager
+        run: python -B pack_standalone.py

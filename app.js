@@ -157,10 +157,22 @@
     const m = obj.meta;
     if (!m || (m.schema !== 2 && !m.preview)) throw new Error('仅支持 schema = 2 的 v2 数据包');
     if (!Array.isArray(m.W25) || m.W25.length !== 25) throw new Error('缺少 25 档胜率坐标 W25');
+    if (!Array.isArray(m.tiers) || !m.tiers.length) throw new Error('缺少有效等级列表 meta.tiers');
+    if (!Array.isArray(m.observed) || !m.observed.length) throw new Error('缺少观测等级列表 meta.observed');
+    if (!Array.isArray(m.support) || m.support.length !== 2 || !m.support.every(finite) || !(m.support[0] < m.support[1])) {
+      throw new Error('缺少有效支持区间 meta.support');
+    }
+    if (!m.thresholds || !m.region_labels || !m.class_labels || !m.brackets || !m.factor_r || !m.coverage) {
+      throw new Error('缺少必要元数据字段（thresholds / labels / brackets / factor_r / coverage）');
+    }
     if (!obj.catalog || !Object.keys(obj.catalog).length) throw new Error('舰船目录 catalog 为空');
     if (!obj.bd || !obj.regions || !obj.regions.all) throw new Error('缺少曲线或三服合并数据 regions.all');
+    for (const t of m.tiers) {
+      if (!obj.bd[t]?.classes) throw new Error(`缺少等级 ${t} 的历史曲率底表`);
+    }
     for (const r of ['all', 'asia', 'eu', 'com']) {
       if (!obj.regions[r]?.ships || !obj.regions[r]?.classes) throw new Error(`缺少区服 ${r} 数据`);
+      if (!m.coverage[r]) throw new Error(`缺少区服 ${r} 的样本对账信息`);
     }
     return obj;
   }
@@ -181,7 +193,6 @@
   }
 
   const ST_NUM = '[-+]?(?:0[xX][a-fA-F0-9]+|(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][+-]?\\d+)?)';
-  const ST_HEADER = new RegExp(`var\\s+e=\`([^\`]+)\`,\\s*t=\`([^\`]+)\`,\\s*n=\`([^\`]+)\`,\\s*r=(${ST_NUM}),\\s*i=(${ST_NUM}),\\s*a=\\[`);
   const ST_SHIP = new RegExp(`\\{\\s*name:\\s*\`((?:\\\\.|[^\`\\\\])*)\`,\\s*id:\\s*(${ST_NUM}),\\s*index:\\s*\`([^\`]*)\`,\\s*tier:\\s*(${ST_NUM}),\\s*brackets:\\s*\\[([^\\]]*)\\]\\s*\\}`, 'g');
   const ST_BRACKET = /\{([^{}]*)\}/g;
   const ST_PAIR = new RegExp(`(\\w+)\\s*:\\s*(${ST_NUM})`, 'g');
@@ -190,9 +201,20 @@
 
   function parseShipToolText(text) {
     const src = String(text || '');
-    const head = src.match(ST_HEADER);
-    if (!head) throw new Error('不是标准的 ShipTool 公开数据包（未匹配到头部 e/t/n/r/i）');
-    const [, version, region, span, playersRaw, gamesRaw] = head;
+    const cut = src.indexOf('[');
+    if (cut < 0) throw new Error('不是标准的 ShipTool 公开数据包（未找到舰船数组）');
+    const header = src.slice(0, cut);
+    const readHeader = (name, quoted) => {
+      const re = new RegExp(`(?:\\bvar\\s+|,\\s*)${name}\\s*=\\s*` + (quoted ? '`([^`]+)`' : `(${ST_NUM})(?=\\s*,)`));
+      const hit = header.match(re);
+      if (!hit) throw new Error(`不是标准的 ShipTool 公开数据包（缺少头部字段 ${name}）`);
+      return hit[1];
+    };
+    const version = readHeader('e', true);
+    const region = readHeader('t', true).toLowerCase();
+    const span = readHeader('n', true);
+    const playersRaw = readHeader('r', false);
+    const gamesRaw = readHeader('i', false);
     if (!ST_SERVERS.includes(region)) throw new Error(`不支持的区服标识：${region}`);
     const playerRecords = Math.round(parseNumLiteral(playersRaw));
     const headerGames = Math.round(parseNumLiteral(gamesRaw));
@@ -318,21 +340,34 @@
     };
   }
 
-  const F7_DECIMALS = { frags: 4, def: 3, dmg: 1, pot: 0, surv: 3, spot: 1, cap: 3 };
-  const roundTo = (v, d) => d === 0 ? Math.round(v) : Number(v.toFixed(d));
+  const F7_DECIMALS = { frags: 4, def: 3, dmg: 1, pot: 1, surv: 3, spot: 1, cap: 3 };
+  const roundTo = (v, d) => {
+    const p = 10 ** d;
+    return Math.floor(v * p + 0.5 + 1e-12) / p;
+  };
+  function roundRatioHalfUp(num, den, d, scale = 1) {
+    if (typeof BigInt === 'function' && Number.isSafeInteger(num) && Number.isSafeInteger(den) && den > 0) {
+      const m = BigInt(scale) * (10n ** BigInt(d));
+      const n = BigInt(num) * m;
+      const b = BigInt(den);
+      const q = n / b, r = n % b;
+      return Number(r * 2n >= b ? q + 1n : q) / (10 ** d);
+    }
+    return roundTo(num * scale / den, d);
+  }
 
   function compactF7(br, metricMin) {
     const out = {};
     fields.forEach((key, j) => {
       const b = br[j], g = b.games;
       out[key] = g < metricMin ? null : {
-        dmg: roundTo(b.damage / g, F7_DECIMALS.dmg),
-        frags: roundTo(b.frags / g, F7_DECIMALS.frags),
-        def: roundTo(b.def / g, F7_DECIMALS.def),
-        pot: roundTo(b.pot / g, F7_DECIMALS.pot),
-        surv: roundTo(100 * b.surv / g, F7_DECIMALS.surv),
-        spot: roundTo(b.spot / g, F7_DECIMALS.spot),
-        cap: roundTo(b.cap / g, F7_DECIMALS.cap)
+        dmg: roundRatioHalfUp(b.damage, g, F7_DECIMALS.dmg),
+        frags: roundRatioHalfUp(b.frags, g, F7_DECIMALS.frags),
+        def: roundRatioHalfUp(b.def, g, F7_DECIMALS.def),
+        pot: roundRatioHalfUp(b.pot, g, F7_DECIMALS.pot),
+        surv: roundRatioHalfUp(b.surv, g, F7_DECIMALS.surv, 100),
+        spot: roundRatioHalfUp(b.spot, g, F7_DECIMALS.spot),
+        cap: roundRatioHalfUp(b.cap, g, F7_DECIMALS.cap)
       };
     });
     return out;
@@ -411,44 +446,73 @@
     }
 
     // Re-merge pooled 'all' region cleanly from asia + eu + com.
-    const allShips = {}, allClasses = {};
+    // When all 3 raw ShipTool files are supplied together, sum exact raw totals before ratio/rounding
+    // so the browser importer matches build_dataset.py with zero double-rounding or low-sample loss.
     const metricKeys = ['dmg', 'frags', 'def', 'pot', 'surv', 'spot', 'cap'];
-    const mergeEntries = (store, target) => {
+    const allRawReady = ST_SERVERS.every(r => Boolean(byRegion[r]));
+    let mergedShips, mergedClasses;
+    if (allRawReady) {
+      const rawShips = {}, rawClasses = {};
+      const emptyBrs = () => [0, 1, 2].map(() => Object.fromEntries(ST_FIELDS.map(f => [f, 0])));
       for (const r of ST_SERVERS) {
-        for (const [k, row] of Object.entries(next.regions[r][store])) {
-          if (!target[k]) {
-            target[k] = {
-              g: [0, 0, 0], w: [0, 0, 0],
-              acc: [0, 1, 2].map(() => Object.fromEntries(metricKeys.map(mk => [mk, 0]))),
-              accG: [0, 0, 0]
-            };
-          }
+        for (const [sid, ship] of Object.entries(byRegion[r].ships)) {
+          const m = catalog[sid];
+          if (!m) continue;
+          const cKey = `${m.tier}_${m.cls}`;
+          if (!rawShips[sid]) rawShips[sid] = emptyBrs();
+          if (!rawClasses[cKey]) rawClasses[cKey] = emptyBrs();
           for (let j = 0; j < 3; j++) {
-            const gj = row.g[j] || 0;
-            target[k].g[j] += gj;
-            target[k].w[j] += row.w[j] || 0;
-            const fj = row.f7?.[fields[j]];
-            if (fj && gj > 0) {
-              target[k].accG[j] += gj;
-              for (const mk of metricKeys) target[k].acc[j][mk] += fj[mk] * gj;
+            for (const f of ST_FIELDS) {
+              rawShips[sid][j][f] += ship.brackets[j][f];
+              rawClasses[cKey][j][f] += ship.brackets[j][f];
             }
           }
         }
       }
-      const out = {};
-      for (const [k, v] of Object.entries(target)) {
-        const f7 = { g: v.g };
-        fields.forEach((fk, j) => {
-          f7[fk] = v.accG[j] < limits.metricMin ? null
-            : Object.fromEntries(metricKeys.map(mk => [mk, roundTo(v.acc[j][mk] / v.accG[j], F7_DECIMALS[mk])]));
-        });
-        out[k] = { g: v.g, w: v.w, f7 };
-      }
-      return out;
-    };
-
-    const mergedShips = mergeEntries('ships', allShips);
-    const mergedClasses = mergeEntries('classes', allClasses);
+      const packRaw = map => Object.fromEntries(Object.entries(map).map(([k, br]) => {
+        const g = br.map(b => b.games), w = br.map(b => b.wins);
+        return [k, { g, w, f7: { g, ...compactF7(br, limits.metricMin) } }];
+      }));
+      mergedShips = packRaw(rawShips);
+      mergedClasses = packRaw(rawClasses);
+    } else {
+      const allShips = {}, allClasses = {};
+      const mergeEntries = (store, target) => {
+        for (const r of ST_SERVERS) {
+          for (const [k, row] of Object.entries(next.regions[r][store])) {
+            if (!target[k]) {
+              target[k] = {
+                g: [0, 0, 0], w: [0, 0, 0],
+                acc: [0, 1, 2].map(() => Object.fromEntries(metricKeys.map(mk => [mk, 0]))),
+                accG: [0, 0, 0]
+              };
+            }
+            for (let j = 0; j < 3; j++) {
+              const gj = row.g[j] || 0;
+              target[k].g[j] += gj;
+              target[k].w[j] += row.w[j] || 0;
+              const fj = row.f7?.[fields[j]];
+              if (fj && gj > 0) {
+                target[k].accG[j] += gj;
+                for (const mk of metricKeys) target[k].acc[j][mk] += fj[mk] * gj;
+              }
+            }
+          }
+        }
+        const out = {};
+        for (const [k, v] of Object.entries(target)) {
+          const f7 = { g: v.g };
+          fields.forEach((fk, j) => {
+            f7[fk] = v.accG[j] < limits.metricMin ? null
+              : Object.fromEntries(metricKeys.map(mk => [mk, roundTo(v.acc[j][mk] / v.accG[j], F7_DECIMALS[mk])]));
+          });
+          out[k] = { g: v.g, w: v.w, f7 };
+        }
+        return out;
+      };
+      mergedShips = mergeEntries('ships', allShips);
+      mergedClasses = mergeEntries('classes', allClasses);
+    }
     for (const [cKey, row] of Object.entries(mergedClasses)) {
       const [tier, cls] = cKey.split('_');
       Object.assign(row, tiltCentroids(xs, bd[tier].classes[cls], row.g, limits.low, limits.high));
@@ -456,9 +520,13 @@
     const sumCov = k => ST_SERVERS.reduce((a, r) => a + (meta.coverage[r][k] || 0), 0);
     const allHeader = sumCov('header_games'), allPlayers = sumCov('player_records');
     const latest = parsedList[0];
+    const regionVersions = ST_SERVERS.map(r => next.regions[r].version);
+    const regionSpans = ST_SERVERS.map(r => next.regions[r].span);
+    const mixedVersions = new Set(regionVersions).size > 1 || new Set(regionSpans).size > 1;
+    const regNames = { asia: '亚服', eu: '欧服', com: '美服' };
     next.regions.all = {
-      version: latest.version, span: latest.span, games: allHeader, player_records: allPlayers,
-      ships: mergedShips, classes: mergedClasses
+      version: mixedVersions ? 'mixed' : latest.version, span: mixedVersions ? 'mixed' : latest.span,
+      games: allHeader, player_records: allPlayers, ships: mergedShips, classes: mergedClasses
     };
     const allExcludedBy = {};
     for (const r of ST_SERVERS) {
@@ -480,9 +548,12 @@
 
     const [prefix, patch] = latest.version.split(/\.(?=[^.]+$)/);
     const first = Number(patch) - Number(latest.span) + 1;
-    meta.version = latest.version;
-    meta.span = latest.span;
-    meta.st_window = Number.isInteger(first) && first >= 0 ? `${prefix}.${first}–${latest.version}` : `截至 ${latest.version} 的 ${latest.span} 个版本`;
+    meta.version = mixedVersions ? 'mixed' : latest.version;
+    meta.span = mixedVersions ? 'mixed' : latest.span;
+    meta.st_window = mixedVersions
+      ? `混合版本（${ST_SERVERS.map((r, i) => `${regNames[r]} ${regionVersions[i]}`).join(' / ')}）`
+      : Number.isInteger(first) && first >= 0 ? `${prefix}.${first}–${latest.version}` : `截至 ${latest.version} 的 ${latest.span} 个版本`;
+    meta.partial_f7_approx = !allRawReady;
     delete meta.preview;
 
     const cals = Object.values(next.regions).flatMap(r => Object.values(r.classes).map(c => c.calibration));
@@ -499,6 +570,8 @@
         updatedRegions: Object.keys(byRegion),
         version: latest.version,
         window: meta.st_window,
+        mixedVersions,
+        partialApprox: !allRawReady,
         totalGames: allHeader,
         validShips: Object.keys(mergedShips).length,
         unknownShips: unknownIds.size,
@@ -804,8 +877,14 @@
     const onClick = (id, fn) => listen(id, 'click', fn);
     const put = (id, value) => { if ($(id)) $(id).textContent = value; };
     const show = (id, visible) => { if ($(id)) $(id).hidden = !visible; };
+    const setChildren = (node, ...items) => {
+      if (!node) return;
+      if (typeof node.replaceChildren === 'function') { node.replaceChildren(...items); return; }
+      while (node.firstChild) node.removeChild(node.firstChild);
+      for (const item of items) node.append(item);
+    };
     for (const id of ['regionTabs', 'eraTier', 'eraRegion', 'filterZone', 'layers', 'quickW', 'methodIntro', 'methodModel', 'comboA', 'comboB']) {
-      $(id)?.replaceChildren();
+      setChildren($(id));
     }
     const setAttr = (el, attrs) => {
       for (const [key, value] of Object.entries(attrs)) {
@@ -861,10 +940,13 @@
     const settingsDefault = { lambda: state.lambda, useEB: true, centroidMode: state.centroidMode };
     let models, current, frame = 0, searchRows = searchIndex(data, state.region);
     const combos = {};
-    let plotted = new Map(), rankRows = new Map(), menuId = null;
-    let visiblePoints = [], pointById = new Map();
+    let plotted = new Map(), rankRows = new Map(), menuId = null, curveHover = null, firstRendered = false;
+    let visiblePoints = [], pointById = new Map(), scatterView = null;
     const rowCells = new WeakMap();
-    const hideTooltip = () => show('tooltip', false);
+    const hideTooltip = () => {
+      show('tooltip', false);
+      if (curveHover) curveHover.setAttribute('visibility', 'hidden');
+    };
     const hideMenu = () => { show('pointMenu', false); menuId = null; };
 
     function positionBox(box, x, y, preferAbove = false) {
@@ -881,7 +963,7 @@
     function tooltip(e, title, lines) {
       if (menuId) return;
       const box = $('tooltip');
-      box.replaceChildren(el('strong', '', title), ...lines.map(t => el('div', '', t)));
+      setChildren(box, el('strong', '', title), ...lines.map(t => el('div', '', t)));
       box.hidden = false;
       positionBox(box, e.clientX, e.clientY, e.pointerType === 'touch');
     }
@@ -891,9 +973,18 @@
       hideMenu();
       if (!frame) frame = requestAnimationFrame(() => {
         frame = 0;
-        if (!models || model.modelKey(state) !== models.key) models = model.prepare(state);
-        current = model.analyze(state, models);
-        render(current);
+        try {
+          if (!models || model.modelKey(state) !== models.key) models = model.prepare(state);
+          current = model.analyze(state, models);
+          render(current);
+          if (!firstRendered) {
+            firstRendered = true;
+            options.onFirstRender?.();
+          }
+        } catch (err) {
+          if (options.onRenderError) options.onRenderError(err);
+          else throw err;
+        }
       });
     }
 
@@ -1006,7 +1097,7 @@
         const query = browseAll ? '' : input.value;
         matches = searchShips(searchRows, query, tier, cls);
         drawn = 0;
-        list.replaceChildren();
+        setChildren(list);
         if (matches.length) appendRows(55);
         else list.append(setAttr(el('div', 'results-empty', '没有匹配的船，试试其他关键词或筛选。'), { role: 'status' }));
         list.scrollTop = 0;
@@ -1019,7 +1110,7 @@
         if (clear) input.value = '';
         popup.hidden = false;
         input.setAttribute('aria-expanded', true);
-        popup.replaceChildren(
+        setChildren(popup,
           filterLine('等级', tierOptions, k => tier === k, k => { tier = k; refresh(); input.focus(); }),
           filterLine('舰种', classOptions, k => cls === k, k => { cls = k; refresh(); input.focus(); }), list);
         refresh();
@@ -1049,7 +1140,7 @@
         browseAll = false;
         if (!composing) { if (popup.hidden) open(false); else refresh(); }
       });
-      root.addEventListener('keydown', e => {
+      on(root, 'keydown', e => {
         if (e.isComposing || composing) return;
         if (e.key === 'Escape' && !popup.hidden) {
           e.preventDefault(); close(); input.focus(); input.select(); return;
@@ -1344,9 +1435,9 @@
         if (!file) return;
         try {
           const bundle = parseBundleText(await file.text());
-          const msg = `已导入数据包 ${file.name}（${bundle.meta.st_window} · ${count(bundle.meta.coverage.all.valid_ships)} 艘），已写入本地缓存。`;
+          const msg = `已导入数据包 ${file.name}（${bundle.meta.st_window} · ${count(bundle.meta.coverage.all.valid_ships)} 艘）`;
           if (options.onUpdateData) await options.onUpdateData(bundle, { custom: true, label: file.name, message: msg });
-          else reportMsg(msg);
+          else reportMsg(msg + '。');
         } catch (err) {
           reportMsg('导入失败：' + err.message, true);
         }
@@ -1361,15 +1452,23 @@
           const { bundle, summary } = applyShipToolUpdate(data, parsed);
           const regTxt = summary.updatedRegions.map(r => regionNames[r] || r).join(' / ');
           const extra = summary.unknownShips ? `（跳过目录外新船 ${summary.unknownShips} 艘）` : '';
-          const msg = `已更新 ${regTxt} 至 ${summary.window}（合并 ${count(summary.totalGames)} 场，倾斜校准 ${summary.tiltedCount} 组）${extra}，已缓存到本地。`;
-          if (options.onUpdateData) await options.onUpdateData(bundle, { custom: true, label: `ShipTool ${summary.version}`, message: msg });
-          else reportMsg(msg);
+          const warns = [];
+          if (summary.mixedVersions) warns.push('三服版本不一致');
+          if (summary.partialApprox) warns.push('仅导入部分区服，三服合并七项局内指标为场次加权近似值（一次选入同版本三服可获精确值）');
+          const warnTxt = warns.length ? `；注意：${warns.join('；')}` : '';
+          const msg = `已更新 ${regTxt} 至 ${summary.window}（合并 ${count(summary.totalGames)} 场，倾斜校准 ${summary.tiltedCount} 组）${extra}${warnTxt}`;
+          if (options.onUpdateData) await options.onUpdateData(bundle, { custom: true, label: `ShipTool ${summary.version}`, message: msg, warn: warns.length > 0 });
+          else reportMsg(msg + '。', warns.length > 0);
         } catch (err) {
           reportMsg('ShipTool 导入失败：' + err.message, true);
         }
       });
       onClick('exportDataBtn', () => {
         if (options.onExportData) { options.onExportData(data); return; }
+        if (meta.version === 'mixed' || meta.partial_f7_approx) {
+          reportMsg('当前数据包含混合版本或仅部分区服导入的近似合并指标；建议一次选入同版本亚/欧/美三服文件后再导出正式 data.js。', true);
+          return;
+        }
         try {
           const blob = new Blob([serializeDataJs(data)], { type: 'text/javascript;charset=utf-8' });
           const url = URL.createObjectURL(blob);
@@ -1410,7 +1509,7 @@
       const sourceText = state.centroidMode === 'nga10k' || state.centroidMode === 'custom'
         ? `${brief}（全局代理） · 曲率来自 ${bdLabel(a.meta.tier)}`
         : `${brief} · 历史先验与曲率来自 ${bdLabel(a.meta.tier)}`;
-      readout.replaceChildren(el('strong', '', `${shipText(a.meta)} · ${regionNames[state.region]}`),
+      setChildren(readout, el('strong', '', `${shipText(a.meta)} · ${regionNames[state.region]}`),
         el('div', '', `低 / 中 / 高质心　${xs}`),
         el('small', '', sourceText));
       if (group?.fallback) readout.append(el('small', 'warn', `回退原因　${group.fallback}`));
@@ -1448,7 +1547,7 @@
       if (a.effectiveMode === 'eb' && a.minGames === 0) tags.append(badge('空档由先验估计', 'warn'));
       name.append(title, tags);
       const featureNote = ev ? `较账号 ${fmtSign(ev.composite - state.W)} pp` : '预期不可用';
-      $('kpiStrip').replaceChildren(name,
+      setChildren($('kpiStrip'), name,
         metric('α 线性底子', fmtSign(a.alpha, 3), '百分点 pp'),
         metric('β 胜率斜率', fixed(a.beta, 3), '每 1 pp 的变化'),
         metric('三档最小组场次', games ? count(a.minGames) : '—', games ? `共 ${count(sum(games))} 场` : '缺少场次',
@@ -1493,14 +1592,14 @@
       } else {
         stack.append(el('span', 'warn', a.reason));
       }
-      $('kpiDetails').replaceChildren(stack, rank);
+      setChildren($('kpiDetails'), stack, rank);
       show('comparison', Boolean(b));
       if (b) {
         const detail = availabilityText(b);
         const top = el('span', '', `vs B · ${shipText(b.meta)}　`);
         top.append(el('b', '', pct(evB?.composite)));
         if (comparison) top.append('　A − B ', el('b', tone(comparison.delta), fmtSign(comparison.delta) + ' pp'));
-        $('comparison').replaceChildren(top,
+        setChildren($('comparison'), top,
           el('span', 'small', comparison ? crossingText(comparison) : '有船无法拟合，暂不能计算交点'),
           el('span', !available(b) || !b.rankEligible ? 'warn' : 'small', detail));
       }
@@ -1534,7 +1633,7 @@
 
     function chartBase(id, height) {
       const chart = $(id);
-      chart.replaceChildren();
+      setChildren(chart);
       const rawMin = parseFloat(getComputedStyle(chart).minWidth);
       const minW = finite(rawMin) ? rawMin : 0;
       const parentW = chart.parentElement.clientWidth || 650;
@@ -1576,7 +1675,7 @@
         item.append(swatch, title);
         return item;
       });
-      $(id).replaceChildren(...entries);
+      setChildren($(id), ...entries);
     }
 
     function scatterBounds(pool) {
@@ -1626,7 +1725,12 @@
         const node = label(g.chart, 0, 0, text, 'start', selected ? 'dot-label selected' : 'dot-label');
         return { p, node, selected };
       });
-      for (const entry of texts) entry.width = Math.ceil(entry.node.getComputedTextLength()) + 3;
+      for (const entry of texts) {
+        const len = typeof entry.node.getComputedTextLength === 'function'
+          ? entry.node.getComputedTextLength()
+          : entry.node.textContent.replace(/[\u3000-\u9fff]/g, 'xx').length * 7;
+        entry.width = Math.ceil(len) + 3;
+      }
       let total = 0;
       const maxLabels = g.compact ? 8 : 15;
       for (const { p, node, selected, width } of texts) {
@@ -1719,8 +1823,23 @@
         if (p) { linked(p.id, false); hideTooltip(); }
       });
       listen('scatter', 'click', e => {
-        const p = target(e);
-        if (p) pointAction(e, p, plotted.get(p.id) || e.target);
+        let p = target(e);
+        if (!p) return;
+        // If the user tapped a transparent hit ring in a dense cluster, pick the geometrically closest ship.
+        if (e.target.classList?.contains('dot-hit') && scatterView && finite(e.clientX) && finite(e.clientY)) {
+          const box = $('scatter').getBoundingClientRect();
+          if (box.width > 0 && box.height > 0) {
+            const mx = (e.clientX - box.left) * scatterView.width / box.width;
+            const my = (e.clientY - box.top) * scatterView.height / box.height;
+            let best = p, bestD2 = Infinity;
+            for (const q of visiblePoints) {
+              const d2 = (q.cx - mx) ** 2 + (q.cy - my) ** 2;
+              if (d2 < bestD2 && d2 <= 256) { bestD2 = d2; best = q; }
+            }
+            p = best;
+          }
+        }
+        pointAction(e, p, plotted.get(p.id) || e.target);
       });
       listen('scatter', 'keydown', e => {
         const p = target(e);
@@ -1780,13 +1899,18 @@
       visible.sort((p, q) => importance(p) - importance(q));
       visiblePoints = visible;
       pointById = new Map(visible.map(p => [p.id, p]));
-      for (const p of visible) {
-        const selected = importance(p) >= 2;
-        const color = clsColor[p.fit.meta.cls];
-        if (g.compact) {
+      scatterView = { width: g.width, height: g.height };
+      const coarse = g.compact || (typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches);
+      // Draw all transparent touch hit targets beneath visible dots so a neighbor's ring never steals a direct dot tap.
+      if (coarse) {
+        for (const p of visible) {
           svg(chart, 'circle', { cx: p.cx, cy: p.cy, r: 13, fill: 'transparent',
             class: 'dot-hit', 'data-ship': p.id });
         }
+      }
+      for (const p of visible) {
+        const selected = importance(p) >= 2;
+        const color = clsColor[p.fit.meta.cls];
         if (selected) svg(chart, 'circle', { cx: p.cx, cy: p.cy, r: g.compact ? 8.5 : 10, fill: 'white',
           'stroke-width': 1.8, stroke: p.id === a.id ? '#102941' : lineB, 'pointer-events': 'none' });
         const dot = svg(chart, 'circle', { cx: p.cx, cy: p.cy, r: selected ? 6.2 : p.rank ? 4.7 : 4.1,
@@ -1837,7 +1961,7 @@
         if (item.dataset.mark !== mark) {
           item.dataset.mark = mark;
           item.classList.toggle('selected', mark === 'A');
-          name.replaceChildren();
+          setChildren(name);
           if (mark) name.append(el('b', 'rank-tag', mark));
           name.append(m.zh);
         }
@@ -1852,12 +1976,12 @@
       }
       rankRows = next;
       if (reorder) {
-        container.replaceChildren(rows);
+        setChildren(container, rows);
         container.scrollTop = previousScroll;
         if (focusedId) rankRows.get(focusedId)?.focus({ preventScroll: true });
       }
       const footer = $('rankFooter');
-      footer.replaceChildren();
+      setChildren(footer);
       if (pool.rank === null) footer.textContent = eligibility(a, pool);
       else {
         const locate = button(`定位 ${a.meta.zh}　·　第 ${pool.rank} / ${pool.ranked.length} 名`);
@@ -1874,12 +1998,12 @@
     function initRanking() {
       const list = $('ranking');
       const row = e => e.target.closest('[data-rank-id]');
-      list.addEventListener('click', e => {
+      on(list, 'click', e => {
         const item = row(e);
         if (item) pick(e.shiftKey ? 'B' : 'A', item.dataset.rankId);
       });
       for (const type of ['pointerover', 'pointerout', 'focusin', 'focusout']) {
-        list.addEventListener(type, e => {
+        on(list, type, e => {
           const item = row(e);
           if (item) linked(item.dataset.rankId, type === 'pointerover' || type === 'focusin');
         });
@@ -1997,7 +2121,8 @@
         width: 10, height: 10, fill: '#a16207', stroke: 'white', 'stroke-width': 1.3, 'data-mark': 'personal',
         transform: `rotate(45 ${cursorX} ${sy(amount(state.W, record.wr))})` });
       const hover = line(chart, 0, t, 0, bottom, { stroke: '#8197af', visibility: 'hidden' });
-      const area = svg(chart, 'rect', { x: l, y: t, width: g.pw, height: g.ph, fill: 'transparent' });
+      curveHover = hover;
+      const area = svg(chart, 'rect', { x: l, y: t, width: g.pw, height: g.ph, fill: 'transparent', 'data-curve-area': '1' });
       const inspectCurve = e => {
         const box = chart.getBoundingClientRect();
         const x = Math.min(r, Math.max(l, (e.clientX - box.left) * g.width / box.width));
@@ -2021,7 +2146,11 @@
         if (e.pointerType === 'touch' && !e.buttons) return;
         inspectCurve(e);
       });
-      area.addEventListener('pointerleave', () => { hover.setAttribute('visibility', 'hidden'); hideTooltip(); });
+      area.addEventListener('pointerleave', e => {
+        if (e.pointerType === 'touch') return;
+        hideTooltip();
+      });
+      area.addEventListener('pointercancel', hideTooltip);
       const notes = [`A 低 / 中 / 高场次　${a.stats?.g.map(count).join(' / ') || '—'}`];
       const bend = bendText(a);
       if (bend) notes.push(bend);
@@ -2034,7 +2163,7 @@
 
     function renderParts({ a, env, parts }) {
       const box = $('waterfall');
-      box.replaceChildren();
+      setChildren(box);
       put('partsNote', `从账号胜率 ${tidy(state.W)}% 到 ${a.meta.zh} 的模型预期 · 单位 pp（定义性恒等拆分，非因果归因）`);
       put('envNote', `同级环境由可用水面舰种 ${env?.members.join(' / ') || '—'} 的复合基线等权平均，不含潜艇。`);
       if (!parts) {
@@ -2075,7 +2204,7 @@
         show(key + 'Error', Boolean(errors[key]));
       }
       const preview = $('recordPreview');
-      preview.replaceChildren();
+      setChildren(preview);
       if (value) {
         preview.append(`${r.example ? '示例 · ' : ''}本船 ${count(value.games)} 场，实测 ${pct(value.wr)}`);
         if (finite(delta)) preview.append('，较预期 ', el('b', tone(delta), fmtSign(delta) + ' pp'));
@@ -2084,7 +2213,7 @@
       show('recordPreview', Boolean(value));
       show('personalBox', Boolean(value));
       const box = $('personalBox');
-      box.replaceChildren();
+      setChildren(box);
       if (!value) return;
       box.append(el('h2', '', `${a.meta.zh} · 个人实测与专精残差${r.example ? '（示例）' : ''}`));
       const line = el('div', 'personal-values');
@@ -2128,7 +2257,7 @@
         tr.append(...row.map(v => wrap('td', v)));
         body.append(tr);
       }
-      $(id).replaceChildren(head, body);
+      setChildren($(id), head, body);
     }
 
     function renderFactors({ a, b }) {
@@ -2186,7 +2315,7 @@
       const { group, stats } = a, curve = bd[a.meta.tier].classes[a.meta.cls];
       const current = $('methodCurrent'), info = group?.summary.calibration;
       const isNga = a.centroidMode === 'nga10k';
-      current.replaceChildren(el('h3', '', `参照船核对 · ${shipText(a.meta)} · ${regionNames[state.region]}`));
+      setChildren(current, el('h3', '', `参照船核对 · ${shipText(a.meta)} · ${regionNames[state.region]}`));
       current.append(el('p', '', `${isNga ? '曲率取自' : '曲率及质心先验取自'} ${bdLabel(a.meta.tier)}。R(50) = ${fmtSign(curve.diagnostics.r50, 6)} pp。`));
       if (group) {
         const note = group.fallback ? ' · 回退原因 ' + group.fallback : isNga ? ' · 亚服 15.7–15.10 全局汇总代理' : '';
@@ -2248,19 +2377,24 @@
       renderEra();
       renderAudit(result);
     }
-    initMethods();
-    initSettings();
-    initPersonal();
-    initScatter();
-    initRanking();
-    initControls();
-    return {
-      unmount() {
-        if (frame && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame);
-        for (const fn of cleanups) fn();
-        cleanups.length = 0;
-      }
+    const unmount = () => {
+      if (frame && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame);
+      frame = 0;
+      for (const fn of cleanups) fn();
+      cleanups.length = 0;
     };
+    try {
+      initMethods();
+      initSettings();
+      initPersonal();
+      initScatter();
+      initRanking();
+      initControls();
+    } catch (err) {
+      unmount();
+      throw err;
+    }
+    return { unmount };
   }
 
   // Optional IndexedDB persistence for user-imported datasets (gracefully degrades if unavailable).
@@ -2284,6 +2418,7 @@
         const req = tx.objectStore('datasets').get('active');
         req.onsuccess = () => resolve(req.result || null);
         req.onerror = () => resolve(null);
+        tx.onabort = () => resolve(null);
       } catch { resolve(null); }
     });
   }
@@ -2296,6 +2431,7 @@
         tx.objectStore('datasets').put(payload, 'active');
         tx.oncomplete = () => resolve(true);
         tx.onerror = () => resolve(false);
+        tx.onabort = () => resolve(false);
       } catch { resolve(false); }
     });
   }
@@ -2308,6 +2444,7 @@
         tx.objectStore('datasets').delete('active');
         tx.oncomplete = () => resolve(true);
         tx.onerror = () => resolve(false);
+        tx.onabort = () => resolve(false);
       } catch { resolve(false); }
     });
   }
@@ -2315,43 +2452,84 @@
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
       createEngine, initialState, searchIndex, searchShips, fmtSign, mount, NGA10K_CENTROIDS,
-      validateBundle, parseBundleText, parseShipToolText, tiltCentroids, applyShipToolUpdate, serializeDataJs
+      validateBundle, parseBundleText, parseShipToolText, tiltCentroids, applyShipToolUpdate, serializeDataJs,
+      roundRatioHalfUp
     };
   }
   if (typeof document !== 'undefined') {
     const finishLoading = () => {
+      window.__WOWS_BOOTED__ = true;
       document.body?.classList?.remove('is-loading');
       const banner = document.getElementById('loadingBanner');
       if (banner) banner.hidden = true;
     };
+    const showBootError = err => {
+      finishLoading();
+      const box = document.getElementById('loadError');
+      if (box) {
+        box.textContent = '数据加载失败。' + (err?.message || String(err));
+        box.hidden = false;
+      }
+      console.error(err);
+    };
     try {
       if (!window.WOWS_DATA) {
-        throw new Error('数据文件未能完整加载（可能因网络中断或内置浏览器拦截），请刷新重试或点右上角「在系统浏览器中打开」。');
+        throw new Error('数据文件未能完整加载（可能因网络中断或内置浏览器拦截），请刷新重试或点宿主 App 右上角菜单选择「在浏览器打开」。');
       }
       const builtin = validateBundle(window.WOWS_DATA);
-      let activeApp = null;
+      let activeApp = null, activeIsCustom = false;
       const boot = (bundle, sourceMeta = null) => {
         const dlg = document.getElementById('settings');
         const wasOpen = Boolean(dlg?.open);
         activeApp?.unmount();
-        activeApp = mount(bundle, {
-          sourceMeta,
-          async onUpdateData(nextBundle, nextMeta) {
-            await saveCachedDataset({ bundle: nextBundle, meta: nextMeta });
-            boot(nextBundle, nextMeta);
-          },
-          async onResetData() {
-            await clearCachedDataset();
-            boot(builtin, { custom: false, message: '已恢复内置默认数据并清空本地缓存。' });
+        activeApp = null;
+        activeIsCustom = Boolean(sourceMeta?.custom);
+        try {
+          activeApp = mount(bundle, {
+            sourceMeta,
+            onFirstRender: finishLoading,
+            onRenderError(err) {
+              if (activeIsCustom) {
+                clearCachedDataset();
+                boot(builtin, { custom: false, message: '本地缓存数据包渲染异常，已自动恢复默认内置数据。', warn: true });
+                return;
+              }
+              showBootError(err);
+            },
+            async onUpdateData(nextBundle, nextMeta) {
+              const valid = validateBundle(nextBundle);
+              boot(valid, nextMeta);
+              if (activeIsCustom) {
+                const saved = await saveCachedDataset({ bundle: valid, meta: nextMeta });
+                const msgEl = document.getElementById('dataMessage');
+                if (msgEl && !msgEl.hidden) {
+                  msgEl.textContent = (nextMeta?.message || '') + (saved ? '，已缓存到本地。' : '（本地缓存不可用，仅本次会话生效）。');
+                }
+              }
+            },
+            async onResetData() {
+              const cleared = await clearCachedDataset();
+              boot(builtin, {
+                custom: false,
+                message: cleared ? '已恢复内置默认数据并清空本地缓存。' : '已恢复内置默认数据（清空本地缓存未完成）。',
+                warn: !cleared
+              });
+            }
+          });
+        } catch (err) {
+          if (activeIsCustom) {
+            clearCachedDataset();
+            boot(builtin, { custom: false, message: '自定义数据包挂载失败（' + (err?.message || err) + '），已自动恢复默认内置数据。', warn: true });
+            return;
           }
-        });
+          throw err;
+        }
         if (wasOpen && dlg && !dlg.open) {
           if (typeof dlg.showModal === 'function') dlg.showModal();
           else dlg.setAttribute('open', '');
         }
       };
       boot(builtin, null);
-      finishLoading();
       loadCachedDataset().then(cached => {
         if (!cached?.bundle) return;
         try {
@@ -2359,20 +2537,18 @@
           boot(valid, { ...(cached.meta || {}), custom: true });
         } catch {
           clearCachedDataset();
+          if (!activeApp) boot(builtin, null);
         }
       });
-      if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator && typeof location !== 'undefined' &&
-          (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
-        navigator.serviceWorker.register('./sw.js').catch(() => {});
-      }
+      try {
+        if (!window.__WOWS_STANDALONE__ && typeof navigator !== 'undefined' && 'serviceWorker' in navigator &&
+            typeof location !== 'undefined' &&
+            (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
+          navigator.serviceWorker.register('./sw.js').catch(() => {});
+        }
+      } catch {}
     } catch (err) {
-      finishLoading();
-      const box = document.getElementById('loadError');
-      if (box) {
-        box.textContent = '数据加载失败。' + err.message;
-        box.hidden = false;
-      }
-      console.error(err);
+      showBootError(err);
     }
   }
 })();
