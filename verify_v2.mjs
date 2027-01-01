@@ -123,9 +123,17 @@ bad[3][8]='2'
 invalid(lambda:b.parse_bd(bad,activity))
 print(json.dumps(d,allow_nan=False,ensure_ascii=True))
 `;
-  const result = spawnSync('python', ['-B', '-X', 'utf8', '-c', py], {
-    cwd: fileURLToPath(root), encoding: 'utf8', maxBuffer: 16 * 1024 * 1024
-  });
+  const candidates = process.platform === 'win32'
+    ? [['python', ['-B', '-X', 'utf8', '-c', py]], ['py', ['-3', '-B', '-X', 'utf8', '-c', py]], ['python3', ['-B', '-X', 'utf8', '-c', py]]]
+    : [['python3', ['-B', '-X', 'utf8', '-c', py]], ['python', ['-B', '-X', 'utf8', '-c', py]]];
+  let result = null;
+  for (const [cmd, args] of candidates) {
+    const r = spawnSync(cmd, args, {
+      cwd: fileURLToPath(root), encoding: 'utf8', maxBuffer: 16 * 1024 * 1024
+    });
+    if (!r.error && r.status === 0) { result = r; break; }
+    result = r;
+  }
   if (result.error) throw result.error;
   assert.equal(result.status, 0, result.stderr);
   return JSON.parse(result.stdout);
@@ -850,7 +858,8 @@ function verifyUI(data) {
   assert.ok(visible('personalBox'));
   assert.match($('personalBox').textContent, /100\.00%/);
   choose('yMode', 'excess');
-  for (const key of ['linear', 'points', 'class', 'env', 'old']) change('layer-' + key, true);
+  for (const key of ['linear', 'points', 'band', 'class', 'env', 'old']) change('layer-' + key, true);
+  assert.ok($('curve').querySelector('[data-area="envelope"]'));
   const personal = $('curve').querySelector('[data-mark="personal"]');
   assert.ok(+personal.attrs.y > 0 && +personal.attrs.y < +$('curve').attrs.height);
   input('shipA', '连枷'); key('shipA', 'Enter');
@@ -960,11 +969,16 @@ function verifyPreview(d) {
   console.log('  预览核对  唯一确定的三档胜场船数', summary);
 }
 
-const fixture = buildFixture();
-console.log('A · 内存构建契约及 v2 全功能测试（合成数据）');
-verifyBundle(fixture);
-verifyMath(fixture);
-verifyUI(fixture);
+const nodeOnly = process.argv.includes('--node-only');
+if (!nodeOnly) {
+  const fixture = buildFixture();
+  console.log('A · 内存构建契约及 v2 全功能测试（合成数据）');
+  verifyBundle(fixture);
+  verifyMath(fixture);
+  verifyUI(fixture);
+} else {
+  console.log('A · 已跳过 Python 合成构建验收（--node-only 模式）');
+}
 if (local.meta.preview) {
   console.log('B · 当前 data.js 兼容性验证（旧包预览，未作原始数据验收）');
   verifyPreview(local);
@@ -977,5 +991,5 @@ if (local.meta.preview) {
   verifyBundle(local);
   verifyMath(local);
   verifyUI(local);
-  console.log('PASS · v2 构建与十项核心回归、页面事件回归全部通过。');
+  console.log(nodeOnly ? 'PASS · 纯 Node 生产数据与 UI 回归全部通过。' : 'PASS · v2 构建与十项核心回归、页面事件回归全部通过。');
 }

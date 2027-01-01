@@ -225,6 +225,12 @@ a { color: var(--blue); text-underline-offset: 3px; }
 .inline-actions { gap: 5px; padding-top: 26px; }
 .error { margin-top: 4px; font-weight: 550; }
 #recordPreview { grid-column: 1 / -1; }
+.personal-guide {
+  grid-column: 1 / -1; display: grid; gap: 4px; padding: 9px 12px;
+  background: #f5f8fb; border: 1px solid #dce5ef; border-radius: 6px;
+  font-size: 12px; line-height: 1.65; color: var(--muted);
+}
+.personal-guide strong { color: var(--ink); font-weight: 620; }
 
 /* The summary and both analysis levels */
 .paper { background: var(--paper); border: 1px solid var(--rule); border-radius: var(--radius); }
@@ -279,6 +285,7 @@ a { color: var(--blue); text-underline-offset: 3px; }
 .symbol { display: inline-block; width: 9px; height: 9px; background: var(--swatch); border-radius: 50%; flex: none; }
 .symbol.hollow { background: white; border: 1.6px solid var(--swatch); }
 .symbol.area { width: 15px; height: 11px; border: 1px solid #a1ceb9; background: #e4f4ec; border-radius: 2px; }
+.symbol.band { width: 15px; height: 11px; border: 1px dashed #6b91ba; background: #174c861c; border-radius: 2px; }
 .symbol.line, .symbol.dash, .symbol.dotted { width: 18px; height: 0; border-top: 2.5px solid var(--swatch); border-radius: 0; }
 .symbol.dash { border-top-style: dashed; }
 .symbol.dotted { border-top-style: dotted; }

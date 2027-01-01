@@ -381,6 +381,9 @@
         classes[cKey] = { g, w, f7: { g, ...compactF7(br, limits.metricMin) }, ...cal };
       }
       const eligible = Object.values(ships).filter(v => Math.min(...v.g) >= limits.rankMin).length;
+      if (parsedGames !== raw.games) {
+        throw new Error(`区服 ${name} 解析场次（${parsedGames}）与文件头场次（${raw.games}）不一致`);
+      }
       return {
         region: { version: raw.version, span: raw.span, games: raw.games, player_records: raw.player_records, ships, classes },
         coverage: {
@@ -449,11 +452,20 @@
       version: latest.version, span: latest.span, games: allHeader, player_records: allPlayers,
       ships: mergedShips, classes: mergedClasses
     };
+    const allExcludedBy = {};
+    for (const r of ST_SERVERS) {
+      for (const [reason, n] of Object.entries(meta.coverage[r].excluded_by_reason || {})) {
+        allExcludedBy[reason] = (allExcludedBy[reason] || 0) + n;
+      }
+    }
+    const allExcludedShips = Object.keys(byRegion).length === ST_SERVERS.length
+      ? unknownIds.size
+      : Math.max(unknownIds.size, ...ST_SERVERS.map(r => meta.coverage[r].excluded_ships || 0));
     meta.coverage.all = {
       header_games: allHeader, parsed_games: sumCov('parsed_games'), parsed_wins: sumCov('parsed_wins'),
       parsed_surv: sumCov('parsed_surv'), valid_games: sumCov('valid_games'), excluded_games: sumCov('excluded_games'),
-      excluded_by_reason: {}, parsed_ships: Object.keys(mergedShips).length,
-      valid_ships: Object.keys(mergedShips).length, excluded_ships: 0,
+      excluded_by_reason: allExcludedBy, parsed_ships: Object.keys(mergedShips).length + allExcludedShips,
+      valid_ships: Object.keys(mergedShips).length, excluded_ships: allExcludedShips,
       rank_eligible: Object.values(mergedShips).filter(v => Math.min(...v.g) >= limits.rankMin).length,
       player_records: allPlayers
     };
@@ -750,7 +762,7 @@
       centroidMode: data.meta.preview ? 'eu12' : 'tilted', customCentroids: [...NGA10K_CENTROIDS], personalRecords: {},
       scope: 'peer', tiers: [], classes: [], coord: 'abs', zoom: 1, yMode: 'wr', band: 'high',
       eraTier: data.meta.observed[0], eraRegion: 'eu',
-      layers: { linear: false, points: true, class: false, env: false, old: false } };
+      layers: { linear: false, points: true, band: false, class: false, env: false, old: false } };
   }
 
   function rootText(result) {
@@ -980,8 +992,10 @@
           list.scrollTop = row.offsetTop + row.offsetHeight - list.offsetTop - list.clientHeight;
         }
       }
+      let browseAll = false;
       function refresh() {
-        matches = searchShips(searchRows, input.value, tier, cls);
+        const query = browseAll ? '' : input.value;
+        matches = searchShips(searchRows, query, tier, cls);
         drawn = 0;
         list.replaceChildren();
         if (matches.length) appendRows(55);
@@ -989,9 +1003,10 @@
         list.scrollTop = 0;
         highlight(0);
       }
-      function open(clear) {
+      function open(clear, showAll = false) {
         if (!popup.hidden) return;
         Object.values(combos).forEach(c => { if (c.root !== root) c.close(); });
+        browseAll = Boolean(showAll);
         if (clear) input.value = '';
         popup.hidden = false;
         input.setAttribute('aria-expanded', true);
@@ -1012,14 +1027,17 @@
       popup.addEventListener('mousedown', e => e.preventDefault());
       toggle.addEventListener('mousedown', e => e.preventDefault());
       toggle.addEventListener('click', () => {
-        if (popup.hidden) { input.focus(); open(true); }
+        if (popup.hidden) { input.focus(); open(false, true); input.select?.(); }
         else close();
       });
-      input.addEventListener('click', () => open(true));
-      input.addEventListener('focus', () => { if (popup.hidden) input.select(); });
+      input.addEventListener('click', () => {
+        if (popup.hidden) { open(false, true); input.select?.(); }
+      });
+      input.addEventListener('focus', () => { if (popup.hidden) input.select?.(); });
       input.addEventListener('compositionstart', () => { composing = true; });
-      input.addEventListener('compositionend', () => { composing = false; open(false); refresh(); });
+      input.addEventListener('compositionend', () => { composing = false; browseAll = false; open(false); refresh(); });
       input.addEventListener('input', () => {
+        browseAll = false;
         if (!composing) { if (popup.hidden) open(false); else refresh(); }
       });
       root.addEventListener('keydown', e => {
@@ -1148,8 +1166,8 @@
           schedule();
         });
       }
-      for (const [key, name] of Object.entries({ linear: '三档直线', points: meta.preview ? '旧包三档点' : '原始三档点', class: '舰种基线',
-        env: '同级环境', old: `历史 ${W25.length} 档` })) {
+      for (const [key, name] of Object.entries({ linear: '三档直线', points: meta.preview ? '旧包三档点' : '原始三档点',
+        band: '口径包络带', class: '舰种基线', env: '同级环境', old: `历史 ${W25.length} 档` })) {
         const label = el('label'), check = setAttr(el('input'), { type: 'checkbox', id: 'layer-' + key });
         check.checked = Boolean(state.layers[key]);
         check.addEventListener('change', () => { state.layers[key] = check.checked; schedule(); });
@@ -1425,16 +1443,16 @@
         const eq1 = el('span', 'formula',
           `WR(W) = 50 + α(${fmtSign(a.alpha, 3)}) + β(${fixed(a.beta, 3)}) × (${tidy(state.W)} − 50) + λR(${fmtSign(ev.correction, 3)}) ≈ ${pct(ev.composite)}`);
         eq1.title = `50${op(a.alpha)}${op(a.beta)} × (${tidy(state.W)} − 50)${op(ev.resid < 0 ? -state.lambda : state.lambda, 2)} × ${fixed(Math.abs(ev.resid), 4)} ≈ ${pct(ev.composite)}（计算使用未舍入参数）`;
-        row1.append(el('span', 'formula-tag', '理论胜率'), eq1);
+        row1.append(el('span', 'formula-tag', '模型预期'), eq1);
         stack.append(row1);
 
         const row2 = el('div', 'formula-line');
         const eq2Text = parts
           ? `E(W) = 环境(${fmtSign(parts.D_env)}) + 舰种底子(${fmtSign(parts.D_base)}) + 水平杠杆(${fmtSign(parts.D_skill)}) + 单船差异(${fmtSign(parts.D_ship)}) ≈ ${fmtSign(excess)} pp`
           : `E(W) = WR(W) − W = ${pct(ev.composite)} − ${tidy(state.W)}% ≈ ${fmtSign(excess)} pp`;
-        row2.append(el('span', 'formula-tag', '超额胜率'), el('span', 'formula', eq2Text));
+        row2.append(el('span', 'formula-tag', '超额拆分'), el('span', 'formula', eq2Text));
         if (!(personal?.value && finite(personal.delta))) {
-          row2.append(el('span', 'formula-hint', '（填入本船战绩后追加个人专精残差 δ）'));
+          row2.append(el('span', 'formula-hint', '（定义性拆分，非因果归因；填本船战绩可追加专精残差 δ）'));
         }
         stack.append(row2);
 
@@ -1445,7 +1463,7 @@
           eq3.append('实测超额 ', el('b', tone(obsExcess), fmtSign(obsExcess) + ' pp'),
             ` = 模型超额 ${fmtSign(excess)} pp + `,
             el('b', tone(personal.delta), `专精残差 δ ${fmtSign(personal.delta)} pp`),
-            `（${count(personal.value.games)} 场实测 ${pct(personal.value.wr)} vs 理论 ${pct(ev.composite)}）`);
+            `（${count(personal.value.games)} 场实测 ${pct(personal.value.wr)} vs 模型 ${pct(ev.composite)}）`);
           row3.append(el('span', 'formula-tag delta', '专精残差'), eq3);
           stack.append(row3);
         }
@@ -1846,11 +1864,31 @@
       const point = (x, y, color, kind, title) => markers.push({ x, y, color, kind, title });
       $('layer-linear').disabled = !ev || lambda === 0;
       $('layer-points').disabled = !a.stats;
+      if ($('layer-band')) $('layer-band').disabled = !a.stats;
       $('layer-class').disabled = !available(group);
       $('layer-env').disabled = !available(env);
-      put('curveTitle', lambda === 0 ? '三档线性胜率曲线' : '复合理论胜率曲线');
+      put('curveTitle', lambda === 0 ? '三档线性胜率曲线' : '复合模型预期曲线');
       put('curveNote', excess ? '超额胜率 = 模型预期 − 账号胜率 W，单位为百分点。'
-        : `账号胜率 W 与单船预期 · ${regionNames[state.region]}`);
+        : `账号胜率 W 与单船模型预期 · ${regionNames[state.region]}`);
+      let envelope = null;
+      if (layer.band && a.stats) {
+        const cModes = meta.preview ? ['eu12'] : ['tilted', 'nga10k', 'eu12'];
+        const variants = [];
+        for (const cm of cModes) {
+          for (const ebFlag of [true, false]) {
+            const fitV = model.fitShip(state.region, cm, ebFlag, a.meta);
+            if (!available(fitV)) continue;
+            for (const lamV of [0, 1]) variants.push(w => model.evaluate(fitV, w, lamV).composite);
+          }
+        }
+        if (variants.length >= 2) {
+          const loArr = W25.map(w => Math.min(...variants.map(fn => fn(w))));
+          const hiArr = W25.map(w => Math.max(...variants.map(fn => fn(w))));
+          envelope = { loArr, hiArr, count: variants.length,
+            at: w => [interpolate(W25, loArr, w), interpolate(W25, hiArr, w)] };
+          keys.push(['口径包络带（质心×平滑×曲率）', 'band', lineA]);
+        }
+      }
       if (ev) series('A · ' + a.meta.zh, lineA, '', composite(a), true);
       if (evB) series('B · ' + b.meta.zh, lineB, '8 4', composite(b), true);
       if (layer.linear && ev && lambda) series('A 线性预期', '#789ac0', '5 4', w => model.evaluate(a, w, 0).linear);
@@ -1871,6 +1909,9 @@
       if (evB) point(state.W, evB.composite, lineB, 'model', 'B 预期');
       legend('curveLegend', keys);
       const values = lines.flatMap(s => W25.map(w => amount(w, s.fn(w))));
+      if (envelope) {
+        W25.forEach((w, i) => values.push(amount(w, envelope.loArr[i]), amount(w, envelope.hiArr[i])));
+      }
       values.push(...markers.map(p => amount(p.x, p.y)));
       if (record) values.push(...record.interval.map(v => amount(state.W, v)));
       if (excess) values.push(0);
@@ -1888,6 +1929,14 @@
       const cursorX = sx(state.W);
       line(chart, cursorX, t, cursorX, bottom, { class: 'guide' });
       label(chart, Math.min(r - 28, Math.max(l + 132, cursorX)), 18, `W ${tidy(state.W)}%`, 'middle', 'axis');
+      if (envelope) {
+        const upper = W25.map((w, i) => `${sx(w)},${sy(amount(w, envelope.hiArr[i]))}`);
+        const lower = [...W25].reverse().map((w, idx) => `${sx(w)},${sy(amount(w, envelope.loArr[W25.length - 1 - idx]))}`);
+        svg(chart, 'polygon', {
+          points: [...upper, ...lower].join(' '), fill: '#174c8618', stroke: '#6b91ba',
+          'stroke-width': 1, 'stroke-dasharray': '3 3', 'data-area': 'envelope'
+        });
+      }
       for (const s of [...lines].reverse()) {
         const coords = W25.map(w => `${sx(w)},${sy(amount(w, s.fn(w)))}`);
         svg(chart, 'polyline', { points: coords.join(' '), fill: 'none', stroke: s.color,
@@ -1917,6 +1966,10 @@
         const w = Math.min(g.xMax, Math.max(g.xMin, g.xMin + (x - l) / g.pw * (g.xMax - g.xMin)));
         setAttr(hover, { x1: x, x2: x, visibility: 'visible' });
         const rows = lines.map(s => `${s.title}　${display(amount(w, s.fn(w)))}`);
+        if (envelope) {
+          const [elo, ehi] = envelope.at(w);
+          rows.push(`口径包络带　${display(amount(w, elo))} – ${display(amount(w, ehi))}（跨度 ${fixed(ehi - elo)} pp）`);
+        }
         if (ev) rows.push('A 曲率修正　' + fmtSign(model.evaluate(a, w, lambda).correction, 3) + ' pp');
         for (const p of markers) {
           if (p.kind !== 'model' && Math.abs(x - sx(p.x)) < 9) {
@@ -1939,7 +1992,7 @@
     function renderParts({ a, env, parts }) {
       const box = $('waterfall');
       box.replaceChildren();
-      put('partsNote', `从账号胜率 ${tidy(state.W)}% 到 ${a.meta.zh} 的预期 · 单位 pp`);
+      put('partsNote', `从账号胜率 ${tidy(state.W)}% 到 ${a.meta.zh} 的模型预期 · 单位 pp（定义性恒等拆分，非因果归因）`);
       put('envNote', `同级环境由可用水面舰种 ${env?.members.join(' / ') || '—'} 的复合基线等权平均，不含潜艇。`);
       if (!parts) {
         box.append(el('p', 'warning-box', a.reason || '缺少同级环境或三档舰种基线，暂不拆解。'));

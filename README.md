@@ -65,21 +65,29 @@
 ## 仓库结构与本地验证
 
 ```text
-├── index.html          # 主页面
-├── styles.css          # 样式表
-├── app.js              # 纯前端计算引擎、图表渲染与本地数据导入/导出
-├── data.js             # 由 build_dataset.py 生成的离线数据包
-├── build_dataset.py    # 原始数据清洗、KKT 零均值去趋势与质心倾斜校准脚本
-├── verify_v2.mjs       # 10 项数学不变量与内存 DOM 回归测试
-└── pack_standalone.py  # 一键打包单文件离线 HTML
+├── index.html                 # 主页面
+├── styles.css                 # 样式表
+├── app.js                     # 纯前端计算引擎、图表渲染与本地数据导入/导出
+├── data.js                    # 由 build_dataset.py 生成的离线数据包
+├── build_dataset.py           # 原始数据清洗、KKT 零均值去趋势与质心倾斜校准脚本
+├── verify_v2.mjs              # 10 项数学不变量与内存 DOM 回归测试
+├── pack_standalone.py         # 一键打包单文件离线 HTML
+├── LICENSE                    # MIT 许可证
+└── .github/workflows/verify.yml
 ```
 
-本地运行回归验收（Node.js 18+）：
+本地运行回归验收：
 
 ```bash
+# 仅需 Node.js 18+（检验语法、生产 data.js 数学不变量与内存 DOM 回归）
 node --check app.js
+node verify_v2.mjs --node-only
+
+# 完整套件（额外调用 Python 3 + NumPy 运行 build_dataset.py 内存合成契约测试）
 node verify_v2.mjs
 ```
+
+如需从头重跑 `build_dataset.py`，需准备原始输入目录（默认为 `../nga_posts/raw_data`，含 BiggusDickus `6month_data.csv` / `player_activity.csv`、ShipTool `stats-{asia,eu,com}-3.js` 与 `ships.json`）；如仅需更新新版本 ShipTool 数据，直接打开网页右上角「模型与口径设置 → 导入 ShipTool 包」即可免 Python 本地更新并导出新版 `data.js`。
 
 打包单文件离线便携版（Python 3）：
 
@@ -87,3 +95,7 @@ node verify_v2.mjs
 python pack_standalone.py
 # 输出 wows_curve_lab_standalone.html
 ```
+
+## 许可证
+
+本项目基于 [MIT License](LICENSE) 开源。
