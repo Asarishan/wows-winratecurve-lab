@@ -143,6 +143,352 @@
 
   const NGA10K_CENTROIDS = [45.008, 51.699, 59.638];
 
+  // --- Pure-JS Data Import, ShipTool Parser & Exponential-Tilting Calibration ---
+  function parseNumLiteral(s) {
+    const t = String(s).trim();
+    if (/^[-+]?0[xX][0-9a-fA-F]+$/.test(t)) return Number.parseInt(t, 16);
+    const v = Number(t);
+    if (!Number.isFinite(v)) throw new Error('无法解析数值：' + s);
+    return v;
+  }
+
+  function validateBundle(obj) {
+    if (!obj || typeof obj !== 'object') throw new Error('数据包不是有效对象');
+    const m = obj.meta;
+    if (!m || (m.schema !== 2 && !m.preview)) throw new Error('仅支持 schema = 2 的 v2 数据包');
+    if (!Array.isArray(m.W25) || m.W25.length !== 25) throw new Error('缺少 25 档胜率坐标 W25');
+    if (!obj.catalog || !Object.keys(obj.catalog).length) throw new Error('舰船目录 catalog 为空');
+    if (!obj.bd || !obj.regions || !obj.regions.all) throw new Error('缺少曲线或三服合并数据 regions.all');
+    for (const r of ['all', 'asia', 'eu', 'com']) {
+      if (!obj.regions[r]?.ships || !obj.regions[r]?.classes) throw new Error(`缺少区服 ${r} 数据`);
+    }
+    return obj;
+  }
+
+  function parseBundleText(text) {
+    let raw = String(text || '').trim();
+    if (!raw) throw new Error('文件内容为空');
+    raw = raw.replace(/^\uFEFF/, '');
+    const prefix = raw.match(/^(?:window\.WOWS_DATA|const\s+WOWS_DATA|var\s+WOWS_DATA)\s*=\s*/);
+    if (prefix) raw = raw.slice(prefix[0].length).replace(/;\s*$/, '');
+    let parsed;
+    try { parsed = JSON.parse(raw); } catch (e) { throw new Error('JSON 解析失败：' + e.message); }
+    return validateBundle(parsed);
+  }
+
+  function serializeDataJs(bundle) {
+    return 'window.WOWS_DATA = ' + JSON.stringify(bundle) + ';\n';
+  }
+
+  const ST_NUM = '[-+]?(?:0[xX][a-fA-F0-9]+|(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][+-]?\\d+)?)';
+  const ST_HEADER = new RegExp(`var\\s+e=\`([^\`]+)\`,\\s*t=\`([^\`]+)\`,\\s*n=\`([^\`]+)\`,\\s*r=(${ST_NUM}),\\s*i=(${ST_NUM}),\\s*a=\\[`);
+  const ST_SHIP = new RegExp(`\\{\\s*name:\\s*\`((?:\\\\.|[^\`\\\\])*)\`,\\s*id:\\s*(${ST_NUM}),\\s*index:\\s*\`([^\`]*)\`,\\s*tier:\\s*(${ST_NUM}),\\s*brackets:\\s*\\[([^\\]]*)\\]\\s*\\}`, 'g');
+  const ST_BRACKET = /\{([^{}]*)\}/g;
+  const ST_PAIR = new RegExp(`(\\w+)\\s*:\\s*(${ST_NUM})`, 'g');
+  const ST_FIELDS = ['players', 'games', 'xp', 'damage', 'frags', 'wins', 'cap', 'def', 'surv', 'spot', 'pot'];
+  const ST_SERVERS = ['asia', 'eu', 'com'];
+
+  function parseShipToolText(text) {
+    const src = String(text || '');
+    const head = src.match(ST_HEADER);
+    if (!head) throw new Error('不是标准的 ShipTool 公开数据包（未匹配到头部 e/t/n/r/i）');
+    const [, version, region, span, playersRaw, gamesRaw] = head;
+    if (!ST_SERVERS.includes(region)) throw new Error(`不支持的区服标识：${region}`);
+    const playerRecords = Math.round(parseNumLiteral(playersRaw));
+    const headerGames = Math.round(parseNumLiteral(gamesRaw));
+    const ships = {};
+    ST_SHIP.lastIndex = 0;
+    let m;
+    while ((m = ST_SHIP.exec(src)) !== null) {
+      const sid = String(Math.round(parseNumLiteral(m[2])));
+      if (ships[sid]) throw new Error(`区服 ${region} 存在重复船只 ID：${sid}`);
+      const tier = Math.round(parseNumLiteral(m[4]));
+      const brBody = m[5];
+      const brs = [];
+      ST_BRACKET.lastIndex = 0;
+      let bm;
+      while ((bm = ST_BRACKET.exec(brBody)) !== null) {
+        const d = {};
+        ST_PAIR.lastIndex = 0;
+        let pm;
+        while ((pm = ST_PAIR.exec(bm[1])) !== null) d[pm[1]] = parseNumLiteral(pm[2]);
+        brs.push(d);
+      }
+      if (brs.length !== 9) throw new Error(`${region} 船只 ${sid} 分档数异常（${brs.length} ≠ 9）`);
+      const agg = [0, 1, 2].map(g => {
+        const row = {};
+        for (const f of ST_FIELDS) {
+          let acc = 0;
+          for (let k = 0; k < 3; k++) acc += brs[g * 3 + k][f] || 0;
+          if (!Number.isFinite(acc) || acc < 0) throw new Error(`${region} ${sid} 字段 ${f} 非法`);
+          row[f] = ['games', 'wins', 'surv', 'players'].includes(f) ? Math.round(acc) : acc;
+        }
+        if (row.wins > row.games || row.surv > row.games) {
+          throw new Error(`${region} ${sid} 存在胜场/存活大于场次的异常记录`);
+        }
+        return row;
+      });
+      ships[sid] = { id: sid, name_en: m[1], tier, brackets: agg };
+    }
+    if (!Object.keys(ships).length) throw new Error(`区服 ${region} 未解析到任何舰船记录`);
+    return { version, region, span, games: headerGames, player_records: playerRecords, ships };
+  }
+
+  function tiltCentroids(xs, curve, games, lowCut = 47.5, highCut = 55) {
+    const pa = curve?.weights;
+    const original = curve.centroids.slice();
+    const totalG = sum(games);
+    const target = totalG ? games.map(g => g / totalG) : [0, 0, 0];
+    const groupIdx = xs.map(x => x < lowCut ? 0 : x < highCut ? 1 : 2);
+    const fallback = reason => ({
+      centroids: { eu12: original.slice(), tilted: original.slice() },
+      calibration: { mode: 'eu12', reason, target, achieved: null, coefficients: null, max_error: null }
+    });
+    if (!Array.isArray(pa) || pa.length !== xs.length) return fallback('缺少 25 档先验权重');
+    const paSum = sum(pa);
+    if (!paSum || target.some(v => v <= 0)) return fallback('分服场次存在空档');
+    const prior = pa.map(v => v / paSum);
+    const priorMass = [0, 0, 0];
+    for (let i = 0; i < xs.length; i++) priorMass[groupIdx[i]] += prior[i];
+    if (priorMass.some(v => v <= 0)) return fallback('经验先验存在空档');
+
+    const u = xs.map(x => (x - 50) / 10);
+    const u2 = u.map(v => v * v);
+    const logw = prior.map(p => p > 0 ? Math.log(p) : -Infinity);
+    const logTarget = [Math.log(target[0]) - Math.log(target[1]), Math.log(target[2]) - Math.log(target[1])];
+
+    function evalTheta(a, b) {
+      const scales = [-Infinity, -Infinity, -Infinity];
+      const logs = xs.map((_, i) => {
+        const v = logw[i] + a * u[i] + b * u2[i];
+        const g = groupIdx[i];
+        if (v > scales[g]) scales[g] = v;
+        return v;
+      });
+      const sums = [0, 0, 0], m1 = [0, 0, 0], m2 = [0, 0, 0], cx = [0, 0, 0];
+      for (let i = 0; i < xs.length; i++) {
+        const g = groupIdx[i];
+        const w = logs[i] === -Infinity ? 0 : Math.exp(logs[i] - scales[g]);
+        sums[g] += w;
+        m1[g] += w * u[i];
+        m2[g] += w * u2[i];
+        cx[g] += w * xs[i];
+      }
+      const logMass = [0, 1, 2].map(g => scales[g] + Math.log(sums[g]));
+      const coords = [0, 1, 2].map(g => cx[g] / sums[g]);
+      const mom = [0, 1, 2].map(g => [m1[g] / sums[g], m2[g] / sums[g]]);
+      const f0 = logMass[0] - logMass[1] - logTarget[0];
+      const f1 = logMass[2] - logMass[1] - logTarget[1];
+      const j00 = mom[0][0] - mom[1][0], j01 = mom[0][1] - mom[1][1];
+      const j10 = mom[2][0] - mom[1][0], j11 = mom[2][1] - mom[1][1];
+      const maxLm = Math.max(...logMass);
+      const rawM = logMass.map(v => Math.exp(v - maxLm));
+      const ms = sum(rawM);
+      const achieved = rawM.map(v => v / ms);
+      return { f: [f0, f1], jac: [j00, j01, j10, j11], achieved, coords };
+    }
+
+    let a = 0, b = 0;
+    for (let iter = 0; iter < 80; iter++) {
+      const st = evalTheta(a, b);
+      const err = Math.max(...st.achieved.map((v, i) => Math.abs(v - target[i])));
+      if (err < 1e-12) break;
+      const [j00, j01, j10, j11] = st.jac;
+      const det = j00 * j11 - j01 * j10;
+      if (!Number.isFinite(det) || Math.abs(det) < 1e-14) return fallback('倾斜矩退化');
+      const da = (j11 * st.f[0] - j01 * st.f[1]) / det;
+      const db = (-j10 * st.f[0] + j00 * st.f[1]) / det;
+      const norm0 = Math.hypot(st.f[0], st.f[1]);
+      let moved = false;
+      for (let bt = 0; bt < 40; bt++) {
+        const s = 0.5 ** bt;
+        const tr = evalTheta(a - da * s, b - db * s);
+        if (Math.hypot(tr.f[0], tr.f[1]) < norm0) { a -= da * s; b -= db * s; moved = true; break; }
+      }
+      if (!moved) break;
+    }
+    const fin = evalTheta(a, b);
+    const maxErr = Math.max(...fin.achieved.map((v, i) => Math.abs(v - target[i])));
+    if (maxErr >= 1e-7 || !(fin.coords[0] < fin.coords[1] && fin.coords[1] < fin.coords[2])) {
+      return fallback('倾斜校准未收敛');
+    }
+    return {
+      centroids: { eu12: original, tilted: fin.coords },
+      calibration: { mode: 'tilted', reason: null, target, achieved: fin.achieved, coefficients: [a, b], max_error: maxErr }
+    };
+  }
+
+  function compactF7(br, metricMin) {
+    const out = {};
+    fields.forEach((key, j) => {
+      const b = br[j], g = b.games;
+      out[key] = g < metricMin ? null : {
+        dmg: b.damage / g, frags: b.frags / g, def: b.def / g, pot: b.pot / g,
+        surv: 100 * b.surv / g, spot: b.spot / g, cap: b.cap / g
+      };
+    });
+    return out;
+  }
+
+  function applyShipToolUpdate(baseData, parsedList) {
+    if (!parsedList.length) throw new Error('未选择任何 ShipTool 文件');
+    const byRegion = {};
+    for (const p of parsedList) {
+      if (byRegion[p.region]) throw new Error(`重复选择了区服 ${p.region} 的文件`);
+      byRegion[p.region] = p;
+    }
+    const versions = new Set(parsedList.map(p => p.version));
+    if (versions.size > 1) throw new Error(`所选文件版本号不一致：${[...versions].join(' / ')}`);
+
+    const next = JSON.parse(JSON.stringify(baseData));
+    const { meta, bd, catalog } = next;
+    const xs = meta.W25, limits = meta.thresholds;
+    const unknownIds = new Set();
+
+    function buildRegionFromRaw(name, raw) {
+      const ships = {}, buckets = {};
+      let parsedGames = 0, validGames = 0, excludedGames = 0, parsedWins = 0, parsedSurv = 0;
+      const excludedBy = {};
+      for (const [sid, ship] of Object.entries(raw.ships)) {
+        const br = ship.brackets;
+        const gTot = br.reduce((a, b) => a + b.games, 0);
+        parsedGames += gTot;
+        parsedWins += br.reduce((a, b) => a + b.wins, 0);
+        parsedSurv += br.reduce((a, b) => a + b.surv, 0);
+        const m = catalog[sid];
+        if (!m) {
+          unknownIds.add(sid);
+          excludedGames += gTot;
+          excludedBy.unknown_catalog = (excludedBy.unknown_catalog || 0) + gTot;
+          continue;
+        }
+        const g = br.map(b => b.games), w = br.map(b => b.wins);
+        ships[sid] = { g, w, f7: { g, ...compactF7(br, limits.metricMin) } };
+        validGames += gTot;
+        const cKey = `${m.tier}_${m.cls}`;
+        if (!buckets[cKey]) {
+          buckets[cKey] = [0, 1, 2].map(() => Object.fromEntries(ST_FIELDS.map(f => [f, 0])));
+        }
+        for (let j = 0; j < 3; j++) {
+          for (const f of ST_FIELDS) buckets[cKey][j][f] += br[j][f];
+        }
+      }
+      const classes = {};
+      for (const [cKey, br] of Object.entries(buckets)) {
+        const [tier, cls] = cKey.split('_');
+        const g = br.map(b => b.games), w = br.map(b => b.wins);
+        const cal = tiltCentroids(xs, bd[tier].classes[cls], g, limits.low, limits.high);
+        classes[cKey] = { g, w, f7: { g, ...compactF7(br, limits.metricMin) }, ...cal };
+      }
+      const eligible = Object.values(ships).filter(v => Math.min(...v.g) >= limits.rankMin).length;
+      return {
+        region: { version: raw.version, span: raw.span, games: raw.games, player_records: raw.player_records, ships, classes },
+        coverage: {
+          header_games: raw.games, parsed_games: parsedGames, parsed_wins: parsedWins, parsed_surv: parsedSurv,
+          valid_games: validGames, excluded_games: excludedGames, excluded_by_reason: excludedBy,
+          parsed_ships: Object.keys(raw.ships).length, valid_ships: Object.keys(ships).length,
+          excluded_ships: Object.keys(raw.ships).length - Object.keys(ships).length,
+          rank_eligible: eligible, player_records: raw.player_records
+        }
+      };
+    }
+
+    for (const [reg, raw] of Object.entries(byRegion)) {
+      const built = buildRegionFromRaw(reg, raw);
+      next.regions[reg] = built.region;
+      meta.coverage[reg] = built.coverage;
+    }
+
+    // Re-merge pooled 'all' region cleanly from asia + eu + com.
+    const allShips = {}, allClasses = {};
+    const metricKeys = ['dmg', 'frags', 'def', 'pot', 'surv', 'spot', 'cap'];
+    const mergeEntries = (store, target) => {
+      for (const r of ST_SERVERS) {
+        for (const [k, row] of Object.entries(next.regions[r][store])) {
+          if (!target[k]) {
+            target[k] = {
+              g: [0, 0, 0], w: [0, 0, 0],
+              acc: [0, 1, 2].map(() => Object.fromEntries(metricKeys.map(mk => [mk, 0]))),
+              accG: [0, 0, 0]
+            };
+          }
+          for (let j = 0; j < 3; j++) {
+            const gj = row.g[j] || 0;
+            target[k].g[j] += gj;
+            target[k].w[j] += row.w[j] || 0;
+            const fj = row.f7?.[fields[j]];
+            if (fj && gj > 0) {
+              target[k].accG[j] += gj;
+              for (const mk of metricKeys) target[k].acc[j][mk] += fj[mk] * gj;
+            }
+          }
+        }
+      }
+      const out = {};
+      for (const [k, v] of Object.entries(target)) {
+        const f7 = { g: v.g };
+        fields.forEach((fk, j) => {
+          f7[fk] = v.accG[j] < limits.metricMin ? null
+            : Object.fromEntries(metricKeys.map(mk => [mk, v.acc[j][mk] / v.accG[j]]));
+        });
+        out[k] = { g: v.g, w: v.w, f7 };
+      }
+      return out;
+    };
+
+    const mergedShips = mergeEntries('ships', allShips);
+    const mergedClasses = mergeEntries('classes', allClasses);
+    for (const [cKey, row] of Object.entries(mergedClasses)) {
+      const [tier, cls] = cKey.split('_');
+      Object.assign(row, tiltCentroids(xs, bd[tier].classes[cls], row.g, limits.low, limits.high));
+    }
+    const sumCov = k => ST_SERVERS.reduce((a, r) => a + (meta.coverage[r][k] || 0), 0);
+    const allHeader = sumCov('header_games'), allPlayers = sumCov('player_records');
+    const latest = parsedList[0];
+    next.regions.all = {
+      version: latest.version, span: latest.span, games: allHeader, player_records: allPlayers,
+      ships: mergedShips, classes: mergedClasses
+    };
+    meta.coverage.all = {
+      header_games: allHeader, parsed_games: sumCov('parsed_games'), parsed_wins: sumCov('parsed_wins'),
+      parsed_surv: sumCov('parsed_surv'), valid_games: sumCov('valid_games'), excluded_games: sumCov('excluded_games'),
+      excluded_by_reason: {}, parsed_ships: Object.keys(mergedShips).length,
+      valid_ships: Object.keys(mergedShips).length, excluded_ships: 0,
+      rank_eligible: Object.values(mergedShips).filter(v => Math.min(...v.g) >= limits.rankMin).length,
+      player_records: allPlayers
+    };
+
+    const [prefix, patch] = latest.version.split(/\.(?=[^.]+$)/);
+    const first = Number(patch) - Number(latest.span) + 1;
+    meta.version = latest.version;
+    meta.span = latest.span;
+    meta.st_window = Number.isInteger(first) && first >= 0 ? `${prefix}.${first}–${latest.version}` : `截至 ${latest.version} 的 ${latest.span} 个版本`;
+    delete meta.preview;
+
+    const cals = Object.values(next.regions).flatMap(r => Object.values(r.classes).map(c => c.calibration));
+    const errs = cals.filter(c => c.mode === 'tilted').map(c => c.max_error);
+    meta.diagnostics = {
+      ...meta.diagnostics,
+      tilted_count: errs.length,
+      fallback_count: cals.length - errs.length,
+      max_mass_error: errs.length ? Math.max(...errs) : null
+    };
+    return {
+      bundle: next,
+      summary: {
+        updatedRegions: Object.keys(byRegion),
+        version: latest.version,
+        window: meta.st_window,
+        totalGames: allHeader,
+        validShips: Object.keys(mergedShips).length,
+        unknownShips: unknownIds.size,
+        tiltedCount: errs.length,
+        fallbackCount: cals.length - errs.length,
+        maxMassError: meta.diagnostics.max_mass_error
+      }
+    };
+  }
+
   function createEngine(data) {
     const { regions, catalog, bd, meta } = data;
     const { W25, thresholds: limits } = meta;
@@ -156,16 +502,19 @@
     };
     const rawRates = row => row.g.map((g, j) => g ? 100 * winMass(row, j) / g : null);
 
-    function fitClass(region, centroidMode, tier, cls) {
+    function fitClass(region, centroidMode, tier, cls, customCentroids) {
       const summary = regions[region].classes[`${tier}_${cls}`];
       if (!summary) return null;
       const curve = bd[tier].classes[cls];
-      const useNga = centroidMode === 'nga10k';
-      const tilted = !useNga && centroidMode === 'tilted' && summary.calibration.mode === 'tilted';
-      const xs = useNga ? NGA10K_CENTROIDS : (tilted ? summary.centroids.tilted : summary.centroids.eu12);
+      const useCustom = centroidMode === 'custom' && Array.isArray(customCentroids) &&
+        customCentroids.length === 3 && customCentroids.every(finite) &&
+        customCentroids[0] < customCentroids[1] && customCentroids[1] < customCentroids[2];
+      const useNga = !useCustom && centroidMode === 'nga10k';
+      const tilted = !useCustom && !useNga && centroidMode === 'tilted' && summary.calibration.mode === 'tilted';
+      const xs = useCustom ? customCentroids : useNga ? NGA10K_CENTROIDS : (tilted ? summary.centroids.tilted : summary.centroids.eu12);
       const rates = rawRates(summary);
       const base = { tier, cls, xs, rates, summary, resid: curve.resid,
-        centroidMode: useNga ? 'nga10k' : (tilted ? 'tilted' : 'eu12'),
+        centroidMode: useCustom ? 'custom' : useNga ? 'nga10k' : (tilted ? 'tilted' : 'eu12'),
         fallback: centroidMode === 'tilted' && !tilted ? summary.calibration.reason : null };
       return rates.includes(null) ? { ...base, ...unavailable }
         : { ...base, ...fitLine(xs, rates), effectiveMode: 'class' };
@@ -262,13 +611,14 @@
       return { delta: diff(W), ...solveSegments(W25, W25.map(diff), 0, limits.lowSlope) };
     }
 
-    const modelKey = s => [s.region, s.centroidMode, s.useEB].join('/');
+    const modelKey = s => [s.region, s.centroidMode, s.useEB,
+      s.centroidMode === 'custom' ? (s.customCentroids || []).join(',') : ''].join('/');
     function prepare(s) {
-      const { region, centroidMode, useEB } = s;
+      const { region, centroidMode, useEB, customCentroids } = s;
       const classes = {}, ships = {}, env = {};
       for (const key of Object.keys(regions[region].classes)) {
         const [tier, cls] = key.split('_');
-        classes[key] = fitClass(region, centroidMode, Number(tier), cls);
+        classes[key] = fitClass(region, centroidMode, Number(tier), cls, customCentroids);
       }
       for (const tier of meta.tiers) env[tier] = fitEnvironment(classes, tier);
       for (const m of Object.values(catalog)) {
@@ -397,7 +747,7 @@
     const shipA = prefer('连枷') || index[0].m.id;
     const shipB = prefer('射水鱼') || index.find(r => r.m.id !== shipA)?.m.id || shipA;
     return { region: 'all', shipA, shipB, task: 'single', W: 60, useEB: true, lambda: data.meta.preview ? 0 : 1,
-      centroidMode: data.meta.preview ? 'eu12' : 'tilted', personalRecords: {},
+      centroidMode: data.meta.preview ? 'eu12' : 'tilted', customCentroids: [...NGA10K_CENTROIDS], personalRecords: {},
       scope: 'peer', tiers: [], classes: [], coord: 'abs', zoom: 1, yMode: 'wr', band: 'high',
       eraTier: data.meta.observed[0], eraRegion: 'eu',
       layers: { linear: false, points: true, class: false, env: false, old: false } };
@@ -418,16 +768,25 @@
   }
 
   // The UI consumes a single immutable analysis result per animation frame.
-  function mount(data) {
+  function mount(data, options = {}) {
     const model = createEngine(data), state = initialState(data);
     const { meta, catalog, regions, bd } = data;
     const { thresholds: limits, W25, support, region_labels: regionNames, class_labels: classNames } = meta;
     const classes = Object.keys(classNames), tiers = [...meta.tiers].reverse();
     const $ = id => document.getElementById(id);
-    const listen = (id, type, fn) => $(id).addEventListener(type, fn);
+    const cleanups = [];
+    const on = (target, type, fn, opts) => {
+      if (!target) return;
+      target.addEventListener(type, fn, opts);
+      cleanups.push(() => target.removeEventListener?.(type, fn, opts));
+    };
+    const listen = (id, type, fn, opts) => on($(id), type, fn, opts);
     const onClick = (id, fn) => listen(id, 'click', fn);
-    const put = (id, value) => { $(id).textContent = value; };
-    const show = (id, visible) => { $(id).hidden = !visible; };
+    const put = (id, value) => { if ($(id)) $(id).textContent = value; };
+    const show = (id, visible) => { if ($(id)) $(id).hidden = !visible; };
+    for (const id of ['regionTabs', 'eraTier', 'eraRegion', 'filterZone', 'layers', 'quickW', 'methodIntro', 'methodModel', 'comboA', 'comboB']) {
+      $(id)?.replaceChildren();
+    }
     const setAttr = (el, attrs) => {
       for (const [key, value] of Object.entries(attrs)) {
         if (value === null || value === undefined) el.removeAttribute(key);
@@ -460,6 +819,7 @@
     }
     const modelLabel = fit => {
       const mode = fit?.centroidMode || fit?.group?.centroidMode;
+      if (mode === 'custom') return '自定义质心';
       if (mode === 'nga10k') return 'NGA 1万场实测质心';
       if (mode === 'tilted') return '分服倾斜校准';
       return fit?.group?.fallback ? '欧服代理 · 已回退' : '欧服经验代理';
@@ -678,10 +1038,10 @@
           else if (matches[active]) pick(which, matches[active].m.id);
         }
       });
-      root.addEventListener('focusout', e => {
+      on(root, 'focusout', e => {
         if (e.relatedTarget && !root.contains(e.relatedTarget)) close();
       });
-      document.addEventListener('pointerdown', e => {
+      on(document, 'pointerdown', e => {
         if (!popup.hidden && !root.contains(e.target)) close();
       });
       sync();
@@ -799,14 +1159,14 @@
       onClick('pointA', () => { if (menuId) pick('A', menuId); });
       onClick('pointB', () => { if (menuId) pick('B', menuId); });
       onClick('closePoint', hideMenu);
-      document.addEventListener('pointerdown', e => { if (!$('pointMenu').contains(e.target)) hideMenu(); });
-      document.addEventListener('keydown', e => {
+      on(document, 'pointerdown', e => { if (!$('pointMenu').contains(e.target)) hideMenu(); });
+      on(document, 'keydown', e => {
         if (e.key === 'Escape') { hideTooltip(); hideMenu(); }
       });
-      window.addEventListener('scroll', e => {
+      on(window, 'scroll', e => {
         if (e.target !== $('ranking')) { hideTooltip(); hideMenu(); }
       }, true);
-      window.addEventListener('resize', schedule);
+      on(window, 'resize', schedule);
       changeTask(state.task);
     }
 
@@ -859,7 +1219,7 @@
       const dlg = $('settings');
       onClick('openSettings', () => dlg.showModal());
       for (const id of ['closeSettings', 'finishSettings']) onClick(id, () => dlg.close());
-      dlg.addEventListener('click', e => {
+      on(dlg, 'click', e => {
         if (e.target === dlg && e.clientX < dlg.getBoundingClientRect().left) dlg.close();
       });
       put('compositeHint', `在近期三档直线上加入 ${W25.length} 档撞墙曲率，保留高胜率段的非线性变化。`);
@@ -870,14 +1230,16 @@
       put('ngaHint', `亚服 15.7–15.10 一万场随机战全局代理值（${NGA10K_CENTROIDS.map(v => pct(v, 3)).join(' / ')}），统一用于所选区服/等级/舰种，与 NGA 强度图帖 1:1 对齐。`);
       put('euLabel', `${meta.bd_window} 欧服原始质心`);
       put('euHint', `${meta.bd_window} 欧服经验代理，以玩家数 × 活跃度计算各档平均账号胜率。`);
+      $('tilted').disabled = Boolean(meta.preview);
+      $('nga10k').disabled = Boolean(meta.preview);
       if (meta.preview) {
-        $('tilted').disabled = true;
-        $('nga10k').disabled = true;
         put('tiltedLabel', '分服倾斜校准暂不可用');
         put('tiltedHint', '旧数据包没有逐档玩家数与活跃度，无法校准。');
         put('ngaHint', '旧包预览仅保留欧服代理口径；请使用真实原始数据生成完整包后启用。');
         put('compositeHint', '预览只能加载旧包曲率，未验证三档零均值。默认使用纯线性。');
         put('compositeLabel', '旧包复合曲线（未校验）');
+      } else {
+        put('compositeLabel', '复合曲线（推荐）');
       }
       let lastComposite = 1;
       listen('shapeComposite', 'change', () => { state.lambda = lastComposite; schedule(); });
@@ -888,18 +1250,107 @@
         schedule();
       });
       listen('eb', 'change', e => { state.useEB = e.target.checked; schedule(); });
-      for (const id of ['tilted', 'nga10k', 'eu12']) listen(id, 'change', () => { state.centroidMode = id; schedule(); });
+      for (const id of ['tilted', 'nga10k', 'eu12', 'custom']) {
+        listen(id, 'change', () => { state.centroidMode = id; schedule(); });
+      }
+      const cIds = ['customL', 'customM', 'customH'];
+      cIds.forEach((id, idx) => {
+        if ($(id)) $(id).value = tidy(state.customCentroids[idx]);
+        listen(id, 'input', () => {
+          const vals = cIds.map(cid => parsePercent($(cid)?.value));
+          const ok = vals.every(v => finite(v) && v >= 30 && v <= 75) && vals[0] < vals[1] && vals[1] < vals[2];
+          show('customCentroidError', !ok);
+          if (!ok) {
+            put('customCentroidError', '请输入三个严格递增的胜率（30% – 75%），例如 45.008 / 51.699 / 59.638。');
+            return;
+          }
+          state.customCentroids = vals;
+          if (state.centroidMode === 'custom') schedule();
+        });
+      });
       onClick('resetModel', () => {
-        Object.assign(state, settingsDefault);
+        Object.assign(state, settingsDefault, { customCentroids: [...NGA10K_CENTROIDS] });
+        cIds.forEach((id, idx) => { if ($(id)) $(id).value = tidy(state.customCentroids[idx]); });
+        show('customCentroidError', false);
         lastComposite = 1;
         schedule();
+      });
+
+      // Data import / export / reset port inside settings drawer.
+      const srcInfo = options.sourceMeta;
+      const isCustomData = Boolean(srcInfo?.custom);
+      put('dataStatus', isCustomData
+        ? `当前使用：已导入修订数据（${meta.st_window} · ${srcInfo.label || '本地导入'} · ${count(meta.coverage.all.valid_ships)} 艘）`
+        : `当前使用：内置数据包（${meta.st_window} · ${count(meta.coverage.all.valid_ships)} 艘）`);
+      show('resetDataBtn', isCustomData);
+      if (srcInfo?.message) {
+        put('dataMessage', srcInfo.message);
+        if ($('dataMessage')) $('dataMessage').className = 'small data-msg' + (srcInfo.warn ? ' warn' : '');
+        show('dataMessage', true);
+      } else {
+        show('dataMessage', false);
+      }
+      const reportMsg = (msg, warn = false) => {
+        put('dataMessage', msg);
+        if ($('dataMessage')) $('dataMessage').className = 'small data-msg' + (warn ? ' warn' : '');
+        show('dataMessage', true);
+      };
+      onClick('importBundleBtn', () => $('bundleFile')?.click());
+      onClick('importStBtn', () => $('stFiles')?.click());
+      listen('bundleFile', 'change', async e => {
+        const file = e.target.files?.[0];
+        e.target.value = '';
+        if (!file) return;
+        try {
+          const bundle = parseBundleText(await file.text());
+          const msg = `已导入数据包 ${file.name}（${bundle.meta.st_window} · ${count(bundle.meta.coverage.all.valid_ships)} 艘），已写入本地缓存。`;
+          if (options.onUpdateData) await options.onUpdateData(bundle, { custom: true, label: file.name, message: msg });
+          else reportMsg(msg);
+        } catch (err) {
+          reportMsg('导入失败：' + err.message, true);
+        }
+      });
+      listen('stFiles', 'change', async e => {
+        const list = [...(e.target.files || [])];
+        e.target.value = '';
+        if (!list.length) return;
+        try {
+          const parsed = [];
+          for (const f of list) parsed.push(parseShipToolText(await f.text()));
+          const { bundle, summary } = applyShipToolUpdate(data, parsed);
+          const regTxt = summary.updatedRegions.map(r => regionNames[r] || r).join(' / ');
+          const extra = summary.unknownShips ? `（跳过目录外新船 ${summary.unknownShips} 艘）` : '';
+          const msg = `已更新 ${regTxt} 至 ${summary.window}（合并 ${count(summary.totalGames)} 场，倾斜校准 ${summary.tiltedCount} 组）${extra}，已缓存到本地。`;
+          if (options.onUpdateData) await options.onUpdateData(bundle, { custom: true, label: `ShipTool ${summary.version}`, message: msg });
+          else reportMsg(msg);
+        } catch (err) {
+          reportMsg('ShipTool 导入失败：' + err.message, true);
+        }
+      });
+      onClick('exportDataBtn', () => {
+        if (options.onExportData) { options.onExportData(data); return; }
+        try {
+          const blob = new Blob([serializeDataJs(data)], { type: 'text/javascript;charset=utf-8' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `data-${meta.version || 'v2'}.js`;
+          a.click();
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+          reportMsg(`已导出 data-${meta.version || 'v2'}.js（重命名为 data.js 覆盖仓库即可更新站点）。`);
+        } catch (err) {
+          reportMsg('导出失败：' + err.message, true);
+        }
+      });
+      onClick('resetDataBtn', async () => {
+        if (options.onResetData) await options.onResetData();
       });
     }
 
     function renderSettings({ a }) {
+      show('previewNote', Boolean(meta.preview));
       if (meta.preview) {
         const c = meta.coverage[state.region];
-        show('previewNote', true);
         put('previewNote', `旧包预览 · ${c.resolved_ships} / ${c.valid_ships} 艘可唯一确定三档胜场，其余按可行区间中点估算。缺少原始权重，分服校准不可用，旧曲率未验证。仅保留高组局内指标。`);
       }
       const linear = state.lambda === 0;
@@ -908,14 +1359,15 @@
       $('lambda').value = state.lambda;
       put('lambdaValue', fixed(state.lambda));
       $('eb').checked = state.useEB;
-      $(state.centroidMode).checked = true;
+      if ($(state.centroidMode)) $(state.centroidMode).checked = true;
+      show('customCentroidBox', state.centroidMode === 'custom');
       const group = a.group, xs = group?.xs.map(n => pct(n, 3)).join(' / ') || '—';
       const brief = group ? modelLabel(a) : '无舰种样本';
       const mode = linear ? '纯线性' : `复合 λ ${fixed(state.lambda)}`;
       put('modelSummary', `${meta.st_window} · ${mode} · ${state.useEB ? '开启平滑' : '无平滑'} · ${brief}`);
       const readout = $('settingReadout');
-      const sourceText = state.centroidMode === 'nga10k'
-        ? `${brief}（全局汇总代理） · 曲率来自 ${bdLabel(a.meta.tier)}`
+      const sourceText = state.centroidMode === 'nga10k' || state.centroidMode === 'custom'
+        ? `${brief}（全局代理） · 曲率来自 ${bdLabel(a.meta.tier)}`
         : `${brief} · 历史先验与曲率来自 ${bdLabel(a.meta.tier)}`;
       readout.replaceChildren(el('strong', '', `${shipText(a.meta)} · ${regionNames[state.region]}`),
         el('div', '', `低 / 中 / 高质心　${xs}`),
@@ -1705,16 +2157,101 @@
     initScatter();
     initRanking();
     initControls();
+    return {
+      unmount() {
+        if (frame && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame);
+        for (const fn of cleanups) fn();
+        cleanups.length = 0;
+      }
+    };
+  }
+
+  // Optional IndexedDB persistence for user-imported datasets (gracefully degrades if unavailable).
+  function openDatasetDB() {
+    if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+    return new Promise(resolve => {
+      try {
+        const req = indexedDB.open('wows_curve_lab_v2', 1);
+        req.onupgradeneeded = () => { req.result.createObjectStore('datasets'); };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => resolve(null);
+      } catch { resolve(null); }
+    });
+  }
+  async function loadCachedDataset() {
+    const db = await openDatasetDB();
+    if (!db) return null;
+    return new Promise(resolve => {
+      try {
+        const tx = db.transaction('datasets', 'readonly');
+        const req = tx.objectStore('datasets').get('active');
+        req.onsuccess = () => resolve(req.result || null);
+        req.onerror = () => resolve(null);
+      } catch { resolve(null); }
+    });
+  }
+  async function saveCachedDataset(payload) {
+    const db = await openDatasetDB();
+    if (!db) return false;
+    return new Promise(resolve => {
+      try {
+        const tx = db.transaction('datasets', 'readwrite');
+        tx.objectStore('datasets').put(payload, 'active');
+        tx.oncomplete = () => resolve(true);
+        tx.onerror = () => resolve(false);
+      } catch { resolve(false); }
+    });
+  }
+  async function clearCachedDataset() {
+    const db = await openDatasetDB();
+    if (!db) return false;
+    return new Promise(resolve => {
+      try {
+        const tx = db.transaction('datasets', 'readwrite');
+        tx.objectStore('datasets').delete('active');
+        tx.oncomplete = () => resolve(true);
+        tx.onerror = () => resolve(false);
+      } catch { resolve(false); }
+    });
   }
 
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { createEngine, initialState, searchIndex, searchShips, fmtSign, mount, NGA10K_CENTROIDS };
+    module.exports = {
+      createEngine, initialState, searchIndex, searchShips, fmtSign, mount, NGA10K_CENTROIDS,
+      validateBundle, parseBundleText, parseShipToolText, tiltCentroids, applyShipToolUpdate, serializeDataJs
+    };
   }
   if (typeof document !== 'undefined') {
     try {
-      const meta = window.WOWS_DATA?.meta;
-      if (meta?.schema !== 2 && !meta?.preview) throw new Error('需要使用构建脚本生成 v2 数据。');
-      mount(window.WOWS_DATA);
+      const builtin = validateBundle(window.WOWS_DATA);
+      let activeApp = null;
+      const boot = (bundle, sourceMeta = null) => {
+        const dlg = document.getElementById('settings');
+        const wasOpen = Boolean(dlg?.open);
+        activeApp?.unmount();
+        activeApp = mount(bundle, {
+          sourceMeta,
+          async onUpdateData(nextBundle, nextMeta) {
+            await saveCachedDataset({ bundle: nextBundle, meta: nextMeta });
+            boot(nextBundle, nextMeta);
+          },
+          async onResetData() {
+            await clearCachedDataset();
+            boot(builtin, { custom: false, message: '已恢复内置默认数据并清空本地缓存。' });
+          }
+        });
+        if (wasOpen && dlg && !dlg.open) dlg.showModal();
+      };
+      boot(builtin, null);
+      loadCachedDataset().then(cached => {
+        if (!cached?.bundle) return;
+        try {
+          const valid = validateBundle(cached.bundle);
+          boot(valid, { ...(cached.meta || {}), custom: true });
+        } catch {
+          clearCachedDataset();
+        }
+      });
     } catch (err) {
       const box = document.getElementById('loadError');
       box.textContent = '数据加载失败。' + err.message;

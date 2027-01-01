@@ -244,6 +244,29 @@
         <label class="choice"><input type="radio" name="centroid" value="eu12" id="eu12">
           <span><strong id="euLabel"></strong><small id="euHint"></small></span>
         </label>
+        <label class="choice"><input type="radio" name="centroid" value="custom" id="custom">
+          <span><strong>自定义三档质心</strong><small>手动修订低 / 中 / 高三档账号胜率代理值（需严格递增）。</small></span>
+        </label>
+        <div id="customCentroidBox" class="custom-centroids" hidden>
+          <label><span>低组 L</span><input type="text" inputmode="decimal" id="customL" autocomplete="off"></label>
+          <label><span>中组 M</span><input type="text" inputmode="decimal" id="customM" autocomplete="off"></label>
+          <label><span>高组 H</span><input type="text" inputmode="decimal" id="customH" autocomplete="off"></label>
+          <small id="customCentroidError" class="error" role="alert" hidden></small>
+        </div>
+      </fieldset>
+      <fieldset id="dataPort">
+        <legend>数据更新与修订</legend>
+        <p class="data-status" id="dataStatus"></p>
+        <div class="data-actions">
+          <button type="button" class="outline" id="importBundleBtn">导入数据包 (data.js / .json)</button>
+          <button type="button" class="outline" id="importStBtn">导入 ShipTool 包 (stats-*-3.js)</button>
+          <button type="button" class="outline" id="exportDataBtn">导出当前 data.js</button>
+          <button type="button" class="text-button" id="resetDataBtn" hidden>恢复内置默认数据</button>
+        </div>
+        <input type="file" id="bundleFile" accept=".js,.json,application/json,text/javascript" hidden>
+        <input type="file" id="stFiles" accept=".js,text/javascript" multiple hidden>
+        <p class="small data-msg" id="dataMessage" role="status" hidden></p>
+        <small class="data-tip">纯浏览器本地解析与缓存（零联网上传）。可直接选入 ShipTool 最新 1–3 服 stats-*-3.js 自动重算分服倾斜质心，并导出新版 data.js 覆盖仓库更新公开站点。</small>
       </fieldset>
       <div class="drawer-readout" id="settingReadout"></div>
     </div>
