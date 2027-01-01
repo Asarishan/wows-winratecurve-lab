@@ -2128,10 +2128,11 @@
         ['回归与平滑', `每档用胜场和场次计算胜率。开启平滑后，先扣除本船胜场和场次，再将余下同级同舰种胜率作为 ${limits.priorN} 场先验。留一后分母为零时采用该档账号质心。三点等权最小二乘拟合，α 是 W = 50% 时线性胜率相对 50% 的差，β 是线性斜率。`],
         ['非线性曲率', `历史舰种胜率减去三档直线后，以 ${sm.normalization} 加权、非等距二阶差分惩罚（ρ = ${sm.rho}）平滑，并约束三档残差加权均值为零。${d.curve_count} 组最大绝对均值 ${d.max_residual_mean.toExponential(2)} pp。相邻实测等级间先插值胜率和权重，再求解。范围两端借用最近实测等级。零均值针对历史权重，倾斜仅改变回归质心。`],
         ['比较与归因', 'F(W) = 50 + α + β(W − 50) + λR(W)。散点图在不同曲率混合时使用 α*(W) = α + λR(W)。同级环境 H 为可用水面舰种复合基线等权均值，不含潜艇。以 C 表示舰种复合基线，依次拆解为 H(W) − W、C(50) − H(50)、C(W) − H(W) − [C(50) − H(50)]、F(W) − C(W)。这是模型内的描述性分解。'],
-        ['解释限制', '历史曲率跨版本迁移具有不确定性。切换质心、平滑和曲率可以查看敏感度。排名只比较当前船池内的模型预期，采用未舍入值。个人数据按船保留在当前页面内存，刷新后清空。按胜率填写时，Wilson 区间按输入比例计算，精确战绩建议使用胜场模式。']
+        ['解释限制', '历史曲率跨版本迁移具有不确定性。切换质心、平滑和曲率可以查看敏感度。排名只比较当前船池内的模型预期，采用未舍入值。个人数据按船保留在当前页面内存，刷新后清空。按胜率填写时，Wilson 区间按输入比例计算，精确战绩建议使用胜场模式。'],
+        ['致谢与灵感来源', '感谢群友 sakuyasPAD 提供初版等强度线交互 HTML 原型；感谢 NGA 数据帖 tid=48204011 与 tid=48105351（ZiEL_youHer）提供等强度线思路与一万场录像三档代理值参考；底层数据来自 BiggusDickus_666（欧服 25 档）与 ShipTool（近三版本三服公开包），舰名映射参考 Simohara/potato-radar。']
       ];
       for (const [title, note] of notes) $('methodModel').append(el('h3', '', title), el('p', '', note));
-      put('footer', `WoWS 复合胜率曲线实验室 v2　·　ShipTool ${meta.st_window}　·　BiggusDickus_666 ${meta.bd_window}　·　离线计算`);
+      put('footer', `WoWS 胜率曲线实验室 · wows-winratecurve-lab　·　ShipTool ${meta.st_window}　·　BiggusDickus_666 ${meta.bd_window}　·　离线计算`);
     }
 
     function render(result) {
