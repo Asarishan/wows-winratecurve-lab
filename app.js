@@ -21,7 +21,7 @@
   }
 
   function interpolate(xs, ys, w) {
-    if (!finite(w) || w < xs[0] || w > xs.at(-1)) throw new RangeError('W 超出模型支持范围');
+    if (!finite(w) || w < xs[0] || w > xs[xs.length - 1]) throw new RangeError('W 超出模型支持范围');
     let lo = 0, hi = xs.length - 1;
     while (hi - lo > 1) {
       const mid = (lo + hi) >> 1;
@@ -70,7 +70,7 @@
     const tol = Number.EPSILON * 16 * Math.max(1, Math.abs(target), ...ys.map(Math.abs));
     const diff = ys.map(y => Math.abs(y - target) <= tol ? 0 : y - target);
     function add(lo, hi, slope, i) {
-      const last = hits.at(-1);
+      const last = hits[hits.length - 1];
       if (last && lo === last.hi) {
         last.hi = hi;
         last.slope = Math.min(last.slope, Math.abs(slope));
@@ -318,13 +318,21 @@
     };
   }
 
+  const F7_DECIMALS = { frags: 4, def: 3, dmg: 1, pot: 0, surv: 3, spot: 1, cap: 3 };
+  const roundTo = (v, d) => d === 0 ? Math.round(v) : Number(v.toFixed(d));
+
   function compactF7(br, metricMin) {
     const out = {};
     fields.forEach((key, j) => {
       const b = br[j], g = b.games;
       out[key] = g < metricMin ? null : {
-        dmg: b.damage / g, frags: b.frags / g, def: b.def / g, pot: b.pot / g,
-        surv: 100 * b.surv / g, spot: b.spot / g, cap: b.cap / g
+        dmg: roundTo(b.damage / g, F7_DECIMALS.dmg),
+        frags: roundTo(b.frags / g, F7_DECIMALS.frags),
+        def: roundTo(b.def / g, F7_DECIMALS.def),
+        pot: roundTo(b.pot / g, F7_DECIMALS.pot),
+        surv: roundTo(100 * b.surv / g, F7_DECIMALS.surv),
+        spot: roundTo(b.spot / g, F7_DECIMALS.spot),
+        cap: roundTo(b.cap / g, F7_DECIMALS.cap)
       };
     });
     return out;
@@ -432,7 +440,7 @@
         const f7 = { g: v.g };
         fields.forEach((fk, j) => {
           f7[fk] = v.accG[j] < limits.metricMin ? null
-            : Object.fromEntries(metricKeys.map(mk => [mk, v.acc[j][mk] / v.accG[j]]));
+            : Object.fromEntries(metricKeys.map(mk => [mk, roundTo(v.acc[j][mk] / v.accG[j], F7_DECIMALS[mk])]));
         });
         out[k] = { g: v.g, w: v.w, f7 };
       }
@@ -720,7 +728,7 @@
   const tidy = x => String(Number(x.toFixed(8)));
   const op = (v, digits = 4) => (v < 0 ? ' − ' : ' + ') + fixed(Math.abs(v), digits);
   const normalized = value => String(value).normalize('NFKD').toLowerCase().replace(/\p{Mark}/gu, '')
-    .replaceAll('ł', 'l').replaceAll('ø', 'o').replaceAll('ß', 'ss').replace(/[^\p{Letter}\d]+/gu, '');
+    .replace(/ł/g, 'l').replace(/ø/g, 'o').replace(/ß/g, 'ss').replace(/[^\p{Letter}\d]+/gu, '');
   const abbreviations = { 连枷: 'lj', 射水鱼: 'ssy', 得梅因: 'dmy', 布伦努斯: 'blns',
     岛风: 'df', 斯莫兰: 'sml', 武藏: 'wz', 大和: 'dh', 蒙大拿: 'mdn', 阿拉斯加: 'alsj' };
 
@@ -859,14 +867,15 @@
     const hideTooltip = () => show('tooltip', false);
     const hideMenu = () => { show('pointMenu', false); menuId = null; };
 
-    function positionBox(box, x, y) {
+    function positionBox(box, x, y, preferAbove = false) {
       const rect = box.getBoundingClientRect(), margin = 8;
-      const position = (coord, size, bound) => {
-        const desired = coord + size + 14 <= bound - margin ? coord + 14 : coord - size - 14;
-        return Math.max(margin, Math.min(desired, bound - size - margin));
-      };
-      box.style.left = position(x, rect.width, document.documentElement.clientWidth) + 'px';
-      box.style.top = position(y, rect.height, document.documentElement.clientHeight) + 'px';
+      const vw = document.documentElement.clientWidth, vh = document.documentElement.clientHeight;
+      const posX = x + rect.width + 14 <= vw - margin ? x + 14 : x - rect.width - 14;
+      const posY = preferAbove
+        ? (y - rect.height - 22 >= margin ? y - rect.height - 22 : y + 18)
+        : (y + rect.height + 14 <= vh - margin ? y + 14 : y - rect.height - 14);
+      box.style.left = Math.max(margin, Math.min(posX, vw - rect.width - margin)) + 'px';
+      box.style.top = Math.max(margin, Math.min(posY, vh - rect.height - margin)) + 'px';
     }
 
     function tooltip(e, title, lines) {
@@ -874,7 +883,7 @@
       const box = $('tooltip');
       box.replaceChildren(el('strong', '', title), ...lines.map(t => el('div', '', t)));
       box.hidden = false;
-      positionBox(box, e.clientX, e.clientY);
+      positionBox(box, e.clientX, e.clientY, e.pointerType === 'touch');
     }
 
     function schedule() {
@@ -1087,7 +1096,7 @@
         e.preventDefault();
         const tabs = [...$('taskTabs').children];
         const offset = e.key === 'ArrowRight' ? 1 : -1;
-        const target = e.key === 'Home' ? tabs[0] : e.key === 'End' ? tabs.at(-1)
+        const target = e.key === 'Home' ? tabs[0] : e.key === 'End' ? tabs[tabs.length - 1]
           : tabs[(tabs.indexOf(e.target) + offset + tabs.length) % tabs.length];
         changeTask(target.dataset.value);
         target.focus();
@@ -1177,7 +1186,10 @@
       onClick('pointA', () => { if (menuId) pick('A', menuId); });
       onClick('pointB', () => { if (menuId) pick('B', menuId); });
       onClick('closePoint', hideMenu);
-      on(document, 'pointerdown', e => { if (!$('pointMenu').contains(e.target)) hideMenu(); });
+      on(document, 'pointerdown', e => {
+        if (!$('pointMenu').contains(e.target)) hideMenu();
+        if (!$('curve').contains(e.target) && !$('scatter').contains(e.target)) hideTooltip();
+      });
       on(document, 'keydown', e => {
         if (e.key === 'Escape') { hideTooltip(); hideMenu(); }
       });
@@ -1233,12 +1245,23 @@
       });
     }
 
+    function openDialog(dlg) {
+      if (!dlg) return;
+      if (typeof dlg.showModal === 'function') dlg.showModal();
+      else dlg.setAttribute('open', '');
+    }
+    function closeDialog(dlg) {
+      if (!dlg) return;
+      if (typeof dlg.close === 'function') dlg.close();
+      else dlg.removeAttribute('open');
+    }
+
     function initSettings() {
       const dlg = $('settings');
-      onClick('openSettings', () => dlg.showModal());
-      for (const id of ['closeSettings', 'finishSettings']) onClick(id, () => dlg.close());
+      onClick('openSettings', () => openDialog(dlg));
+      for (const id of ['closeSettings', 'finishSettings']) onClick(id, () => closeDialog(dlg));
       on(dlg, 'click', e => {
-        if (e.target === dlg && e.clientX < dlg.getBoundingClientRect().left) dlg.close();
+        if (e.target === dlg && e.clientX < dlg.getBoundingClientRect().left) closeDialog(dlg);
       });
       put('compositeHint', `在近期三档直线上加入 ${W25.length} 档撞墙曲率，保留高胜率段的非线性变化。`);
       put('ebHint', `每档用 ${limits.priorN} 场其他同级同舰种的表现平滑，减少几十场战斗造成的斜率波动。关闭后缺档船无法拟合。`);
@@ -1512,11 +1535,16 @@
     function chartBase(id, height) {
       const chart = $(id);
       chart.replaceChildren();
-      const width = Math.max(Math.ceil(parseFloat(getComputedStyle(chart).minWidth) || 650),
-        chart.parentElement.clientWidth);
-      setAttr(chart, { width, height, viewBox: `0 0 ${width} ${height}` });
-      const l = 58, r = width - 22, t = 33, b = height - 52;
-      return { chart, width, height, l, r, t, b, pw: r - l, ph: b - t };
+      const rawMin = parseFloat(getComputedStyle(chart).minWidth);
+      const minW = finite(rawMin) ? rawMin : 0;
+      const parentW = chart.parentElement.clientWidth || 650;
+      const compact = parentW < 640 && minW === 0;
+      const width = Math.max(Math.ceil(minW), Math.max(280, parentW));
+      const h = compact ? Math.round(height * 0.84) : height;
+      setAttr(chart, { width, height: h, viewBox: `0 0 ${width} ${h}` });
+      const l = compact ? 42 : 58, r = width - (compact ? 12 : 22);
+      const t = compact ? 28 : 33, b = h - (compact ? 42 : 52);
+      return { chart, width, height: h, l, r, t, b, pw: r - l, ph: b - t, compact };
     }
     function makeScale(base, bounds) {
       const { l, b, pw, ph } = base;
@@ -1526,20 +1554,20 @@
       return { ...base, ...bounds, sx, sy };
     }
     function grid(g, xName, yName, xFmt, yFmt) {
-      const { chart, l, r, t, b, width, height, sx, sy } = g;
+      const { chart, l, r, t, b, width, height, sx, sy, compact } = g;
       const stroke = { stroke: '#e0e7ed' };
-      for (const x of axisTicks(g.xMin, g.xMax, Math.floor(g.pw / 78))) {
+      for (const x of axisTicks(g.xMin, g.xMax, Math.max(3, Math.floor(g.pw / (compact ? 64 : 78))))) {
         line(chart, sx(x), t, sx(x), b, stroke);
-        label(chart, sx(x), b + 18, xFmt(x));
+        label(chart, sx(x), b + (compact ? 15 : 18), xFmt(x));
       }
-      for (const y of axisTicks(g.yMin, g.yMax, Math.floor(g.ph / 44))) {
+      for (const y of axisTicks(g.yMin, g.yMax, Math.max(3, Math.floor(g.ph / (compact ? 40 : 44))))) {
         line(chart, l, sy(y), r, sy(y), stroke);
-        label(chart, l - 9, sy(y) + 4, yFmt(y), 'end');
+        label(chart, l - (compact ? 6 : 9), sy(y) + 4, yFmt(y), 'end');
       }
       line(chart, l, t, l, b, { stroke: '#b8c5d3' });
       line(chart, l, b, r, b, { stroke: '#b8c5d3' });
-      label(chart, width / 2, height - 6, xName, 'middle', 'axis');
-      label(chart, l, 18, yName, 'start', 'axis');
+      label(chart, width / 2, height - (compact ? 4 : 6), xName, 'middle', 'axis');
+      label(chart, l, compact ? 15 : 18, yName, 'start', 'axis');
     }
     function legend(id, items) {
       const entries = items.map(([title, css, color]) => {
@@ -1600,8 +1628,9 @@
       });
       for (const entry of texts) entry.width = Math.ceil(entry.node.getComputedTextLength()) + 3;
       let total = 0;
+      const maxLabels = g.compact ? 8 : 15;
       for (const { p, node, selected, width } of texts) {
-        if (total >= 15) { node.remove(); continue; }
+        if (total >= maxLabels) { node.remove(); continue; }
         const candidates = [];
         for (const space of (selected ? [12, 24, 40, 60] : [9, 18])) {
           for (const [dx, dy] of [[space, 0], [-width - space, 0], [-width / 2, -space - 4],
@@ -1667,16 +1696,21 @@
       if (e.shiftKey) { pick('B', p.id); return; }
       hideTooltip();
       menuId = p.id;
-      put('pointName', `${shipText(p.fit.meta)}　${pct(p.value)}`);
+      const f = p.fit;
+      put('pointName', `${shipText(f.meta)}　${pct(p.value)}${p.rank ? ' · 第 ' + p.rank + ' 名' : ''}`);
+      const deltaTxt = current.pool.origin && p.id !== current.pool.origin.id
+        ? ` · 较 A ${fmtSign(p.value - current.pool.origin.value)} pp` : '';
+      put('pointSub', `α ${fmtSign(f.alpha, 3)}　β ${fixed(f.beta, 3)}${deltaTxt}`);
       show('pointMenu', true);
       const r = dot.getBoundingClientRect();
-      positionBox($('pointMenu'), r.left + r.width / 2, r.top + r.height / 2);
+      positionBox($('pointMenu'), r.left + r.width / 2, r.top + r.height / 2, e.pointerType === 'touch');
       $('pointA').focus({ preventScroll: true });
     }
 
     function initScatter() {
       const target = e => pointById.get(e.target.dataset.ship);
       listen('scatter', 'pointerover', e => {
+        if (e.pointerType === 'touch') return;
         const p = target(e);
         if (p) { linked(p.id, true); pointDetail(e, p); }
       });
@@ -1686,7 +1720,7 @@
       });
       listen('scatter', 'click', e => {
         const p = target(e);
-        if (p) pointAction(e, p, e.target);
+        if (p) pointAction(e, p, plotted.get(p.id) || e.target);
       });
       listen('scatter', 'keydown', e => {
         const p = target(e);
@@ -1749,7 +1783,11 @@
       for (const p of visible) {
         const selected = importance(p) >= 2;
         const color = clsColor[p.fit.meta.cls];
-        if (selected) svg(chart, 'circle', { cx: p.cx, cy: p.cy, r: 10, fill: 'white',
+        if (g.compact) {
+          svg(chart, 'circle', { cx: p.cx, cy: p.cy, r: 13, fill: 'transparent',
+            class: 'dot-hit', 'data-ship': p.id });
+        }
+        if (selected) svg(chart, 'circle', { cx: p.cx, cy: p.cy, r: g.compact ? 8.5 : 10, fill: 'white',
           'stroke-width': 1.8, stroke: p.id === a.id ? '#102941' : lineB, 'pointer-events': 'none' });
         const dot = svg(chart, 'circle', { cx: p.cx, cy: p.cy, r: selected ? 6.2 : p.rank ? 4.7 : 4.1,
           fill: p.fit.rankEligible ? color : '#fff', 'fill-opacity': selected ? 1 : .86, class: 'dot',
@@ -1960,7 +1998,7 @@
         transform: `rotate(45 ${cursorX} ${sy(amount(state.W, record.wr))})` });
       const hover = line(chart, 0, t, 0, bottom, { stroke: '#8197af', visibility: 'hidden' });
       const area = svg(chart, 'rect', { x: l, y: t, width: g.pw, height: g.ph, fill: 'transparent' });
-      area.addEventListener('pointermove', e => {
+      const inspectCurve = e => {
         const box = chart.getBoundingClientRect();
         const x = Math.min(r, Math.max(l, (e.clientX - box.left) * g.width / box.width));
         const w = Math.min(g.xMax, Math.max(g.xMin, g.xMin + (x - l) / g.pw * (g.xMax - g.xMin)));
@@ -1977,6 +2015,11 @@
           }
         }
         tooltip(e, '账号胜率 ' + pct(w), rows);
+      };
+      area.addEventListener('pointerdown', inspectCurve);
+      area.addEventListener('pointermove', e => {
+        if (e.pointerType === 'touch' && !e.buttons) return;
+        inspectCurve(e);
       });
       area.addEventListener('pointerleave', () => { hover.setAttribute('visibility', 'hidden'); hideTooltip(); });
       const notes = [`A 低 / 中 / 高场次　${a.stats?.g.map(count).join(' / ') || '—'}`];
@@ -2276,7 +2319,15 @@
     };
   }
   if (typeof document !== 'undefined') {
+    const finishLoading = () => {
+      document.body?.classList?.remove('is-loading');
+      const banner = document.getElementById('loadingBanner');
+      if (banner) banner.hidden = true;
+    };
     try {
+      if (!window.WOWS_DATA) {
+        throw new Error('数据文件未能完整加载（可能因网络中断或内置浏览器拦截），请刷新重试或点右上角「在系统浏览器中打开」。');
+      }
       const builtin = validateBundle(window.WOWS_DATA);
       let activeApp = null;
       const boot = (bundle, sourceMeta = null) => {
@@ -2294,9 +2345,13 @@
             boot(builtin, { custom: false, message: '已恢复内置默认数据并清空本地缓存。' });
           }
         });
-        if (wasOpen && dlg && !dlg.open) dlg.showModal();
+        if (wasOpen && dlg && !dlg.open) {
+          if (typeof dlg.showModal === 'function') dlg.showModal();
+          else dlg.setAttribute('open', '');
+        }
       };
       boot(builtin, null);
+      finishLoading();
       loadCachedDataset().then(cached => {
         if (!cached?.bundle) return;
         try {
@@ -2306,10 +2361,17 @@
           clearCachedDataset();
         }
       });
+      if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator && typeof location !== 'undefined' &&
+          (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
+        navigator.serviceWorker.register('./sw.js').catch(() => {});
+      }
     } catch (err) {
+      finishLoading();
       const box = document.getElementById('loadError');
-      box.textContent = '数据加载失败。' + err.message;
-      box.hidden = false;
+      if (box) {
+        box.textContent = '数据加载失败。' + err.message;
+        box.hidden = false;
+      }
       console.error(err);
     }
   }

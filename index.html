@@ -4,13 +4,18 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="color-scheme" content="light">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file:; style-src 'self' file: 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta name="theme-color" content="#153453">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="WoWS 胜率曲线">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file:; style-src 'self' file: 'unsafe-inline'; img-src 'self' data:; manifest-src 'self'; worker-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'">
   <title>WoWS 胜率曲线实验室 · wows-winratecurve-lab</title>
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="manifest" href="manifest.webmanifest">
   <link rel="stylesheet" href="styles.css">
   <script defer src="data.js"></script>
   <script defer src="app.js"></script>
 </head>
-<body>
+<body class="is-loading">
   <a class="skip" href="#analysis">跳到分析结果</a>
   <header class="appbar">
     <div class="shell bar-inner">
@@ -35,6 +40,13 @@
 
   <main class="shell page">
     <noscript>请启用浏览器的 JavaScript 以运行本地计算。</noscript>
+    <div id="loadingBanner" class="loading-box" role="status" aria-live="polite">
+      <span class="spinner" aria-hidden="true"></span>
+      <div>
+        <strong>正在加载三服全量数据…</strong>
+        <small>首次打开约需下载 430 KB 数据包（之后自动离线缓存秒开）。若长时间停留在此，可点右上角「在浏览器中打开」或刷新重试。</small>
+      </div>
+    </div>
     <div id="loadError" class="warning-box" role="alert" hidden></div>
     <div id="previewNote" class="warning-box" role="status" hidden></div>
     <section class="tasks" aria-label="分析任务">
@@ -283,6 +295,7 @@
   <div id="tooltip" class="tooltip" role="tooltip" hidden></div>
   <div id="pointMenu" class="point-menu" role="group" aria-label="选择散点舰船" hidden>
     <strong id="pointName"></strong>
+    <small id="pointSub"></small>
     <div>
       <button id="pointA" class="primary">设为 A</button>
       <button id="pointB" class="outline">设为 B</button>

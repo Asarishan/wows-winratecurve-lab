@@ -25,6 +25,12 @@ def build_standalone() -> Path:
     csp_re = re.compile(r'script-src\s+[^;"]+')
     assert csp_re.search(html), "Expected CSP script-src directive in index.html"
     html = csp_re.sub("script-src 'unsafe-inline'", html, count=1)
+    html = html.replace("connect-src 'self'", "connect-src 'none'", 1)
+    for tag in (
+        '  <link rel="icon" href="icon.svg" type="image/svg+xml">\n',
+        '  <link rel="manifest" href="manifest.webmanifest">\n',
+    ):
+        html = html.replace(tag, "", 1)
 
     # 2. Inline styles.css in <head>.
     link_tag = '<link rel="stylesheet" href="styles.css">'

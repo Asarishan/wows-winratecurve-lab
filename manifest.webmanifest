@@ -1,0 +1,18 @@
+{
+  "name": "WoWS 胜率曲线实验室",
+  "short_name": "WoWS 胜率曲线",
+  "description": "《战舰世界》单船复合胜率曲线与动态等强度线实验室（纯本地离线计算）",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f3f5f7",
+  "theme_color": "#153453",
+  "icons": [
+    {
+      "src": "icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

@@ -71,7 +71,7 @@ def ship(sid,name,tier,j,i,r):
             if i==2 and j==4 and band==0: g=0
             if i==3 and band==2: g=1
             w=round(g*(.445+.065*band+.002*j+.003*i+.0015*r))
-            row=dict(games=g,wins=w,surv=g//4,players=10,xp='0xabc',cap=1,damage='1.75',
+            row=dict(games=g,wins=w,surv=g//4,players=10,xp='0xabc',cap=1,damage='17500.75',
                      pot='2e6',spot=50000,frags=i+1)
             row['def']=0
             sub.append('{'+','.join(f'{k}:{v}' for k,v in row.items())+'}')
@@ -91,8 +91,8 @@ assert d["regions"]["all"]["ships"]["101043"]["f7"]["high"] is None
 assert d["regions"]["all"]["ships"]["101043"]["f7"]["mid"] is not None
 assert d["regions"]["all"]["ships"]["101042"]["f7"]["low"] is None
 record=d["regions"]["asia"]["ships"]["101040"]
-assert math.isclose(record["f7"]["low"]["dmg"], 5.25 / record["g"][0], abs_tol=1e-15)
-assert math.isclose(record["f7"]["low"]["pot"], 6000000 / record["g"][0], abs_tol=1e-12)
+assert math.isclose(record["f7"]["low"]["dmg"], round(3 * 17500.75 / record["g"][0], 1), abs_tol=1e-12)
+assert record["f7"]["low"]["pot"] == int(round(6000000 / record["g"][0]))
 assert d["meta"]["coverage"]["all"]["excluded_games"]>0
 assert np.allclose(b.difference2(x) @ (x*x), 2, atol=1e-10)
 assert np.allclose(b.difference2(x) @ x, 0, atol=1e-10)
@@ -103,7 +103,7 @@ def invalid(fn):
     try: fn()
     except (AssertionError,ValueError): return
     raise AssertionError("bad input was accepted")
-for old,new in (('surv:150','surv:601'),('wins:267','wins:610'),('damage:1.75','damage:-1.75'),
+for old,new in (('surv:150','surv:601'),('wins:267','wins:610'),('damage:17500.75','damage:-17500.75'),
                 ('id:100601','id:100600'),('pot:2e6','pot:NaN')):
     assert old in sources["asia"]
     invalid(lambda:b.parse_shiptool(sources["asia"].replace(old,new,1),'asia'))
@@ -926,8 +926,13 @@ function verifyUI(data) {
   doc.documentElement.clientWidth = 360;
   $('scatter').parentElement.clientWidth = 307;
   $('curve').parentElement.clientWidth = 307;
+  globalThis.getComputedStyle = () => ({ minWidth: '0px' });
   win.emit('resize'); flush();
-  for (const id of ['scatter', 'curve']) assert.ok(Number($(id).attrs.width) >= 620);
+  for (const id of ['scatter', 'curve']) {
+    const w = Number($(id).attrs.width);
+    assert.ok(w >= 280 && w <= 307, `mobile ${id} width ${w} should fit 307px viewport`);
+  }
+  assert.ok($('scatter').querySelector('.dot-hit'), 'mobile scatter should include touch hit targets');
   noBadNumbers();
   for (const k of ['document', 'window', 'requestAnimationFrame', 'getComputedStyle']) delete globalThis[k];
   console.log('  PASS UI  页面事件、聚合重绘、切船、输入、切服、图表、提示框与缺档状态（内存 DOM）');
